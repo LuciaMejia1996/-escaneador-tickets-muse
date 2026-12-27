@@ -1,22 +1,15 @@
 #!/bin/sh
-# Prepara la carpeta de datos y arranca la app sin permisos de administrador.
+# Da a «node» los discos montados (Railway y otros los montan como root) y
+# arranca la app sin permisos de administrador. Qué carpeta usar, y qué hacer
+# si falta el disco, lo decide server/src/config.ts.
 set -e
-DATA_DIR="${DATA_DIR:-/data}"
-export DATA_DIR
-mkdir -p "$DATA_DIR"
-
-# Sin disco permanente, los tickets se borrarían en cada actualización.
-if ! mountpoint -q "$DATA_DIR"; then
-  if [ -n "$RAILWAY_ENVIRONMENT_NAME$RENDER" ]; then
-    echo "Falta el disco: añade un volumen montado en $DATA_DIR antes de arrancar, o se perderían los tickets." >&2
-    exit 1
-  fi
-  echo "Aviso: $DATA_DIR no es un volumen; los tickets se perderán al borrar el contenedor." >&2
-fi
-
-# Railway y otros montan el disco como root: se le da a «node» y se deja root.
 if [ "$(id -u)" = 0 ]; then
-  [ "$(stat -c %U "$DATA_DIR")" = node ] || chown -R node:node "$DATA_DIR"
+  for dir in "$RAILWAY_VOLUME_MOUNT_PATH" "$DATA_DIR" /data; do
+    if [ -n "$dir" ] && [ "$dir" != / ] && mountpoint -q "$dir"; then
+      find "$dir" ! -user node -exec chown node:node {} +
+    fi
+  done
+  mkdir -p /data && chown node:node /data
   export HOME=/home/node
   exec setpriv --reuid=node --regid=node --init-groups "$@"
 fi
