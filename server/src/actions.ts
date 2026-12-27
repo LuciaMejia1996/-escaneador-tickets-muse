@@ -18,7 +18,7 @@
 // «Subir a la nube» on a saved ticket and picks a destination in the
 // menu it deploys does it run; that per-ticket choice never changes the
 // gear configuration. cloud.ts files the PDF: Drive keeps its configured
-// TicketEscaneados/<current year>/, while Dropbox and Box use the
+// TicketEscaneados/<current year>/, while Dropbox and OneDrive use the
 // destination folder the user wrote in the gear menu (empty = its root).
 // The result state/link is stored on the ticket row.
 
@@ -67,32 +67,22 @@ const ticketShape = z.object({
   driveFolder: z.string().nullable(),
   driveError: z.string().nullable(),
   driveUploadedAt: z.string().nullable(),
-  // Microsoft OneDrive mirror of the Drive state ('' | "subido" | "error").
+  // OneDrive / Dropbox mirrors of the Drive state.
   onedriveStatus: z.string(),
   onedriveUrl: z.string().nullable(),
   onedriveFolder: z.string().nullable(),
   onedriveError: z.string().nullable(),
   onedriveUploadedAt: z.string().nullable(),
-  // Dropbox / Box mirrors of the Drive state.
   dropboxStatus: z.string(),
   dropboxUrl: z.string().nullable(),
   dropboxFolder: z.string().nullable(),
   dropboxError: z.string().nullable(),
   dropboxUploadedAt: z.string().nullable(),
-  boxStatus: z.string(),
-  boxUrl: z.string().nullable(),
-  boxFolder: z.string().nullable(),
-  boxError: z.string().nullable(),
-  boxUploadedAt: z.string().nullable(),
 });
 
-const cloudProviderShape = z.enum([
-  "google_drive",
-  "microsoft_onedrive",
-  "dropbox",
-  "box",
-]);
-type CloudProvider = z.infer<typeof cloudProviderShape>;
+const cloudProviderShape = z.enum(PROVIDERS);
+// Nubes cuya carpeta de destino escribe el usuario.
+const folderProviderShape = z.enum(["dropbox", "microsoft_onedrive"]);
 
 type TicketRow = typeof schema.tickets.$inferSelect;
 
@@ -127,11 +117,6 @@ function mapTicket(row: TicketRow) {
     dropboxFolder: row.dropboxFolder,
     dropboxError: row.dropboxError,
     dropboxUploadedAt: row.dropboxUploadedAt?.toISOString() ?? null,
-    boxStatus: row.boxStatus,
-    boxUrl: row.boxUrl,
-    boxFolder: row.boxFolder,
-    boxError: row.boxError,
-    boxUploadedAt: row.boxUploadedAt?.toISOString() ?? null,
   };
 }
 
@@ -146,7 +131,7 @@ function currentYearMadrid(): string {
   }).format(new Date());
 }
 
-// the user's chosen Dropbox/Box destination folder, tidied for use as a
+// the user's chosen Dropbox/OneDrive destination folder, tidied for use as a
 // path: «/Documentos//Tickets/» → «Documentos/Tickets»; empty (or only
 // slashes/dots) stays empty, which means that cloud's root. «..»
 // segments are dropped so the folder can never point outside itself.
@@ -173,14 +158,15 @@ function cleanFilename(value: string): string {
 const COLUMN_PREFIX = {
   google_drive: "drive",
   dropbox: "dropbox",
-  box: "box",
+  microsoft_onedrive: "onedrive",
 } as const satisfies Record<Provider, string>;
 
 // Only a real link on that cloud's own host is stored.
 const FILE_URL: Record<Provider, RegExp> = {
   google_drive: /^https:\/\/(drive|docs)\.google\.com\//,
   dropbox: /^https:\/\/(www\.)?dropbox\.com\//,
-  box: /^https:\/\/app\.box\.com\//,
+  // Las cuentas personales reciben «https://onedrive.live.com?cid=…».
+  microsoft_onedrive: /^https:\/\/(onedrive\.live\.com|1drv\.ms)[/?]/,
 };
 
 async function destinationFolder(provider: Provider): Promise<string> {
@@ -189,7 +175,7 @@ async function destinationFolder(provider: Provider): Promise<string> {
   }
   const [settings] = await db.select().from(schema.cloudSettings);
   return normalizeFolder(
-    (provider === "dropbox" ? settings?.dropboxFolder : settings?.boxFolder) ??
+    (provider === "dropbox" ? settings?.dropboxFolder : settings?.onedriveFolder) ??
       "",
   );
 }
@@ -521,31 +507,29 @@ export const Actions = {
 
   getCloudSettings: defineAction({
     description:
-      "Dice qué nube está elegida para subir los tickets (Google Drive por defecto, Dropbox, Box o Microsoft OneDrive), si cada una está conectada de verdad y qué carpeta de destino ha elegido the user para Dropbox y para Box (vacía = raíz).",
+      "Dice qué nube está elegida para subir los tickets (Google Drive por defecto, Dropbox o Microsoft OneDrive), si cada una está conectada de verdad y qué carpeta de destino ha elegido the user para Dropbox y para OneDrive (vacía = raíz).",
     request: z.object({}),
     response: z.object({
       provider: cloudProviderShape,
       googleDriveConnected: z.boolean(),
       microsoftOneDriveConnected: z.boolean(),
       dropboxConnected: z.boolean(),
-      boxConnected: z.boolean(),
       dropboxFolder: z.string(),
-      boxFolder: z.string(),
+      onedriveFolder: z.string(),
       passwordProtected: z.boolean(),
     }),
     async handler() {
       const [row] = await db.select().from(schema.cloudSettings);
-      const [googleDrive, dropbox, box] = await Promise.all(
+      const [googleDrive, dropbox, onedrive] = await Promise.all(
         PROVIDERS.map(isConnected),
       );
       return {
-        provider: (row?.provider ?? "google_drive") as CloudProvider,
+        provider: row?.provider ?? "google_drive",
         googleDriveConnected: googleDrive ?? false,
-        microsoftOneDriveConnected: false,
+        microsoftOneDriveConnected: onedrive ?? false,
         dropboxConnected: dropbox ?? false,
-        boxConnected: box ?? false,
         dropboxFolder: row?.dropboxFolder ?? "",
-        boxFolder: row?.boxFolder ?? "",
+        onedriveFolder: row?.onedriveFolder ?? "",
         passwordProtected: Boolean(config.password),
       };
     },
@@ -553,20 +537,10 @@ export const Actions = {
 
   setCloudProvider: defineAction({
     description:
-      "Guarda qué nube se usará para subir los tickets: Google Drive, Dropbox o Box. Microsoft OneDrive está anulado y no se puede elegir.",
+      "Guarda qué nube se usará para subir los tickets: Google Drive, Dropbox o Microsoft OneDrive.",
     request: z.object({ provider: cloudProviderShape }),
     response: z.object({ ok: z.boolean(), provider: cloudProviderShape }),
     async handler(args) {
-      // OneDrive anulado (the user's request): visible in the app but
-      // impossible to choose until its connection is implemented, so the
-      // choice is refused here too and the previous one stands.
-      if (args.provider === "microsoft_onedrive") {
-        const [row] = await db.select().from(schema.cloudSettings);
-        return {
-          ok: false,
-          provider: (row?.provider ?? "google_drive") as CloudProvider,
-        };
-      }
       await db
         .insert(schema.cloudSettings)
         .values({ id: 1, provider: args.provider })
@@ -580,14 +554,14 @@ export const Actions = {
 
   setCloudFolder: defineAction({
     description:
-      "Guarda la carpeta de destino que the user ha elegido para Dropbox o para Box (por ejemplo «Mis tickets» o «Documentos/Tickets»); vacía significa la raíz de esa nube.",
+      "Guarda la carpeta de destino que the user ha elegido para Dropbox o para OneDrive (por ejemplo «Mis tickets» o «Documentos/Tickets»); vacía significa la raíz de esa nube.",
     request: z.object({
-      provider: z.enum(["dropbox", "box"]),
+      provider: folderProviderShape,
       folder: z.string().trim().max(200),
     }),
     response: z.object({
       ok: z.boolean(),
-      provider: z.enum(["dropbox", "box"]),
+      provider: folderProviderShape,
       folder: z.string(),
     }),
     async handler(args) {
@@ -595,7 +569,7 @@ export const Actions = {
       const set =
         args.provider === "dropbox"
           ? { dropboxFolder: folder }
-          : { boxFolder: folder };
+          : { onedriveFolder: folder };
       await db
         .insert(schema.cloudSettings)
         .values({ id: 1, ...set })
@@ -617,7 +591,7 @@ export const Actions = {
 
   deleteLocalTickets: defineAction({
     description:
-      "Borra de la app todos los tickets guardados solo en local (los que aún no están subidos a ninguna nube), con su PDF e imagen; los tickets ya subidos a Drive, Dropbox o Box y sus archivos en la nube quedan intactos. Solo se ejecuta cuando the user lo confirma con «Aceptar» en «Configuración».",
+      "Borra de la app todos los tickets guardados solo en local (los que aún no están subidos a ninguna nube), con su PDF e imagen; los tickets ya subidos a Drive, Dropbox u OneDrive y sus archivos en la nube quedan intactos. Solo se ejecuta cuando the user lo confirma con «Aceptar» en «Configuración».",
     request: z.object({}),
     response: z.object({
       ok: z.boolean(),
@@ -633,7 +607,6 @@ export const Actions = {
       const statuses = (row: TicketRow) => [
         row.driveStatus,
         row.dropboxStatus,
-        row.boxStatus,
         row.onedriveStatus,
       ];
       const local = rows.filter(

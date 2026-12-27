@@ -1,8 +1,8 @@
-// Google Drive, Dropbox y Box con sus API públicas y OAuth 2.0.
+// Google Drive, Dropbox y OneDrive con sus API públicas y OAuth 2.0.
 //
 // - Drive: TicketEscaneados/<año>/<fichero>, con las carpetas creadas si
 //   faltan. El permiso pedido es drive.file: la app solo ve lo que crea.
-// - Dropbox y Box: la carpeta que el usuario haya escrito en el engranaje
+// - Dropbox y OneDrive: la carpeta que el usuario haya escrito en el engranaje
 //   ('' = la raíz), creada si falta.
 //
 // Un fichero con el mismo nombre en el destino nunca se duplica. Solo se
@@ -12,13 +12,13 @@ import { config } from "./config";
 import { db } from "./db";
 import * as schema from "./schema";
 
-export const PROVIDERS = ["google_drive", "dropbox", "box"] as const;
+export const PROVIDERS = ["google_drive", "dropbox", "microsoft_onedrive"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 
 export const PROVIDER_NAMES: Record<Provider, string> = {
   google_drive: "Google Drive",
   dropbox: "Dropbox",
-  box: "Box",
+  microsoft_onedrive: "Microsoft OneDrive",
 };
 
 const OAUTH: Record<
@@ -42,10 +42,12 @@ const OAUTH: Record<
       token_access_type: "offline",
     },
   },
-  box: {
-    authorizeUrl: "https://account.box.com/api/oauth2/authorize",
-    tokenUrl: "https://api.box.com/oauth2/token",
-    params: {},
+  // «consumers»: cuentas personales de Microsoft (Outlook, Hotmail…).
+  microsoft_onedrive: {
+    authorizeUrl:
+      "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
+    tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+    params: { scope: "Files.ReadWrite offline_access" },
   },
 };
 
@@ -129,8 +131,8 @@ async function requestToken(
   const values = {
     accessToken: token.access_token,
     expiresAt: new Date(Date.now() + (token.expires_in ?? 3600) * 1000),
-    // Box cambia el token de refresco en cada uso; Google y Dropbox no
-    // lo repiten al refrescar, así que se conserva el que había.
+    // Microsoft cambia el token de refresco en cada uso; Google y Dropbox
+    // no lo repiten al refrescar, así que se conserva el que había.
     ...(token.refresh_token ? { refreshToken: token.refresh_token } : {}),
   };
   await db
@@ -158,8 +160,8 @@ export async function disconnect(provider: Provider): Promise<void> {
     .where(eq(schema.cloudTokens.provider, provider));
 }
 
-// Un solo refresco a la vez por nube: el token de refresco de Box es de un
-// solo uso y dos refrescos simultáneos perderían la conexión.
+// Un solo refresco a la vez por nube: Microsoft entrega un token de
+// refresco nuevo cada vez y dos a la vez podrían guardar el antiguo.
 const refreshing = new Map<Provider, Promise<string | null>>();
 
 /** Token vigente, o null si esa nube no está conectada. */
@@ -334,73 +336,66 @@ async function uploadToDropbox(
   return { alreadyExisted: false, fileId: created.id, url };
 }
 
-async function uploadToBox(
+async function uploadToOneDrive(
   token: string,
   segments: string[],
   filename: string,
   pdf: Buffer,
 ): Promise<Uploaded> {
-  const headers = { Authorization: `Bearer ${token}` };
-  const fileUrl = (id: string) => `https://app.box.com/file/${id}`;
-  // Box responde 409 con el elemento que ya ocupa ese nombre.
-  const conflictId = (error: unknown): string | null => {
-    if (!(error instanceof HttpError) || error.status !== 409) return null;
-    type Item = { id?: string };
-    const conflicts = (
-      error.body as { context_info?: { conflicts?: Item | Item[] } }
-    ).context_info?.conflicts;
-    return (
-      (Array.isArray(conflicts) ? conflicts[0]?.id : conflicts?.id) ?? null
-    );
-  };
-
-  let parent = "0";
-  for (const name of segments) {
-    try {
-      const folder = await request<{ id: string }>(
-        "https://api.box.com/2.0/folders",
-        {
-          method: "POST",
-          headers: { ...headers, "Content-Type": "application/json" },
-          body: JSON.stringify({ name, parent: { id: parent } }),
-        },
-      );
-      parent = folder.id;
-    } catch (error) {
-      const existing = conflictId(error);
-      if (!existing) throw error;
-      parent = existing;
-    }
+  interface DriveItem {
+    id: string;
+    webUrl?: string;
   }
-
-  const form = new FormData();
-  form.append(
-    "attributes",
-    JSON.stringify({ name: filename, parent: { id: parent } }),
-  );
-  form.append(
-    "file",
-    new Blob([new Uint8Array(pdf)], { type: "application/pdf" }),
+  const headers = { Authorization: `Bearer ${token}` };
+  const item = `https://graph.microsoft.com/v1.0/me/drive/root:/${[
+    ...segments,
     filename,
-  );
+  ]
+    .map(encodeURIComponent)
+    .join("/")}`;
+  const find = async (): Promise<Uploaded | null> => {
+    try {
+      const found = await request<DriveItem>(item, { headers });
+      return {
+        alreadyExisted: true,
+        fileId: found.id,
+        url: found.webUrl ?? null,
+      };
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 404) return null;
+      throw error;
+    }
+  };
+  const existing = await find();
+  if (existing) return existing;
   try {
-    const created = await request<{ entries: { id: string }[] }>(
-      "https://upload.box.com/api/2.0/files/content",
-      { method: "POST", headers, body: form },
+    // OneDrive crea solo las carpetas que falten.
+    const created = await request<DriveItem>(
+      `${item}:/content?@microsoft.graph.conflictBehavior=fail`,
+      {
+        method: "PUT",
+        headers: { ...headers, "Content-Type": "application/pdf" },
+        body: new Uint8Array(pdf),
+      },
     );
-    const id = created.entries[0]?.id ?? null;
-    return { alreadyExisted: false, fileId: id, url: id && fileUrl(id) };
+    return {
+      alreadyExisted: false,
+      fileId: created.id,
+      url: created.webUrl ?? null,
+    };
   } catch (error) {
-    const existing = conflictId(error);
-    if (!existing) throw error;
-    return { alreadyExisted: true, fileId: existing, url: fileUrl(existing) };
+    // 409: ha aparecido con ese nombre entre la consulta y la subida.
+    const other =
+      error instanceof HttpError && error.status === 409 ? await find() : null;
+    if (!other) throw error;
+    return other;
   }
 }
 
 const UPLOADERS = {
   google_drive: uploadToDrive,
   dropbox: uploadToDropbox,
-  box: uploadToBox,
+  microsoft_onedrive: uploadToOneDrive,
 };
 
 export async function uploadPdf(

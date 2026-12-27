@@ -78,7 +78,9 @@ function page(title: string, body: unknown) {
           main { width: 100%; max-width: 26rem; padding: 1.75rem; border: 1px solid #7d7d7d;
             border-radius: 1.75rem; background: #171717; }
           h1 { margin: 0 0 .75rem; font-size: 1.6rem; line-height: 1.2; }
-          code { overflow-wrap: anywhere; }
+          code, li a { overflow-wrap: anywhere; }
+          li { margin: .5rem 0; }
+          li a { color: inherit; }
           label { display: block; margin: 1rem 0 .25rem; font-weight: 600; }
           input, button, a.boton { width: 100%; min-height: 3.25rem; padding: 0 1rem; font: inherit; }
           input { border: 1px solid #7d7d7d; border-radius: 1rem; background: #0a0a0a; color: #fff; }
@@ -222,23 +224,61 @@ const asProvider = (value: string): Provider | null =>
 const redirectUri = (c: Context, provider: Provider) =>
   `${origin(c)}/oauth/${provider}/callback`;
 
+/** Dónde y cómo se crean las claves de cada nube. */
+const SETUP: Record<
+  Provider,
+  { prefix: string; url: string; steps: string[] }
+> = {
+  google_drive: {
+    prefix: "GOOGLE",
+    url: "https://console.cloud.google.com/apis/credentials",
+    steps: [
+      "Activa «Google Drive API» y crea un cliente OAuth de tipo «Aplicación web».",
+      "Publica la aplicación: en pruebas, la conexión caduca a los 7 días.",
+    ],
+  },
+  dropbox: {
+    prefix: "DROPBOX",
+    url: "https://www.dropbox.com/developers/apps",
+    steps: [
+      "Crea una aplicación «Scoped access» con acceso «Full Dropbox».",
+      "En los permisos, marca files.metadata.read y files.content.write y envíalos.",
+    ],
+  },
+  microsoft_onedrive: {
+    prefix: "MICROSOFT",
+    url: "https://entra.microsoft.com",
+    steps: [
+      "En «Registros de aplicaciones», registra una que admita cuentas personales de Microsoft, con una plataforma «Web».",
+      "En «Certificados y secretos», crea un secreto y copia su «Valor», no su identificador.",
+    ],
+  },
+};
+
 app.get("/oauth/:provider/start", (c) => {
   const provider = asProvider(c.req.param("provider"));
   if (!provider) return c.notFound();
   const name = PROVIDER_NAMES[provider];
   if (!isConfigured(provider)) {
-    const prefix = provider === "google_drive" ? "GOOGLE" : provider.toUpperCase();
+    const { prefix, url, steps } = SETUP[provider];
     return c.html(
       page(
         `Conectar ${name}`,
         html`<h1>Falta configurar ${name}</h1>
-          <p>
-            Crea una aplicación OAuth en ${name} y define en el servidor
-            <code>${prefix}_CLIENT_ID</code> y
-            <code>${prefix}_CLIENT_SECRET</code>. El README explica los pasos.
-          </p>
-          <p>Su URI de redirección debe ser:</p>
-          <p><code>${redirectUri(c, provider)}</code></p>
+          <p>Solo hay que hacerlo una vez:</p>
+          <ol>
+            <li>Entra en <a href="${url}" target="_blank" rel="noreferrer">${url}</a>.</li>
+            ${steps.map((step) => html`<li>${step}</li>`)}
+            <li>
+              Añade esta URI de redirección:
+              <code>${redirectUri(c, provider)}</code>
+            </li>
+            <li>
+              Guarda las dos claves en las variables del servidor
+              <code>${prefix}_CLIENT_ID</code> y
+              <code>${prefix}_CLIENT_SECRET</code>, y vuelve a desplegar.
+            </li>
+          </ol>
           <a class="boton" href="/">Volver a la app</a>`,
       ),
     );
