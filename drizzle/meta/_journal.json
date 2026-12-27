@@ -1,0 +1,76 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1798304117263,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1798304117263,
+      "tag": "0002_tickets_table_drop_scaffold_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798309158039,
+      "tag": "0003_drive_upload_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798310347595,
+      "tag": "0004_add_ticket_hora",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798310754998,
+      "tag": "0005_cloud_provider_settings_and_onedrive_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1798311242520,
+      "tag": "0006_dropbox_and_box_upload_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1798311824362,
+      "tag": "0007_dropbox_box_destination_folder",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798314419824,
+      "tag": "0008_photo_transfer_pairing",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798316624557,
+      "tag": "0009_add_ticket_nif_and_tax_qr_content",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798317674750,
+      "tag": "0010_onedrive_anulado_volver_a_drive",
+      "breakpoints": true
+    }
+  ]
+}

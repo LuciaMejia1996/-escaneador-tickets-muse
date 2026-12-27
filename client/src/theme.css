@@ -1,0 +1,240 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+  --font-sans: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+}
+
+/*
+ * Tema blanco y negro de la app (pedido por the user: «algo más blanco con
+ * oscuro, no el estilo rosa»): fondo casi negro, superficies gris oscuro
+ * escalonadas, texto blanco, botones principales blancos con texto negro
+ * y secundarios oscuros con borde claro. Los únicos acentos de color son
+ * los carteles, como pidió the user: verde (fondo verde, texto blanco)
+ * cuando la tarea se ha hecho bien —foto recibida, ticket guardado,
+ * subida correcta—, rojo (fondo rojo, texto blanco) si hay un problema,
+ * y amarillo (fondo amarillo, texto negro) solo para advertencias que
+ * no son ni éxito ni error, como el elemento ya guardado. La otra
+ * excepción pedida por the user es el botón azul de «Descargar todos los
+ * tickets (ZIP)» en Configuración. Es el único tema: la app se ve así
+ * siempre, siga el móvil en claro o en oscuro.
+ */
+:root {
+  color-scheme: dark;
+  --bg: #0a0a0a;
+  --surface: #171717;
+  --surface-soft: #232323;
+  --text: #ffffff;
+  --dim: #c9c9c9;
+  /* Bordes de controles y tarjetas: #7d7d7d da al menos 3,8:1 sobre
+     la superficie más clara (#232323) y más sobre las demás, para
+     cumplir el contraste no textual de WCAG 2.2 AA (1.4.11); el
+     anterior #3d3d3d se quedaba en ~1,5:1 y los campos apenas se
+     distinguían del fondo. El texto atenuado #c9c9c9 da 9,5:1 o más
+     sobre todas las superficies (1.4.3 pide 4,5:1). */
+  --border: #7d7d7d;
+  --accent: #ffffff;
+  --accent-strong: #ffffff;
+  --on-accent: #000000;
+  --success: #ffffff;
+  --success-bg: #15803d;
+  --warning: #000000;
+  --warning-bg: #ffd60a;
+  --error: #ffffff;
+  --error-bg: #b91c1c;
+  --danger: #ffffff;
+  --on-danger: #000000;
+  --download-bg: #1d4ed8;
+  --on-download: #ffffff;
+  --radius: 18px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-soft);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@layer base {
+  html {
+    /* Keep the focused control clear of the floating sign at the
+       top and of the sticky «Guardar ticket» bar at the bottom when
+       tabbing (WCAG 2.4.11, foco no oscurecido). */
+    scroll-padding-top: 6rem;
+    scroll-padding-bottom: 8rem;
+  }
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--text);
+    /* Never scroll sideways: on PC the review columns shrink to the
+       visible width instead of running off the right edge. */
+    overflow-x: clip;
+  }
+  /* Date/time inputs have a wide intrinsic minimum; let them shrink
+     with their grid cell instead of pushing the column off-screen. */
+  input, select, textarea {
+    box-sizing: border-box;
+    max-width: 100%;
+    min-width: 0;
+  }
+  ::placeholder {
+    /* Sin atenuar: el texto de ejemplo también debe leerse
+       (contraste 9,5:1 o más sobre las superficies). */
+    color: var(--dim);
+    opacity: 1;
+  }
+  /* Phone tap targets: at least 44px tall for main controls. */
+  button, [role="button"], select, summary {
+    min-height: 2.75rem;
+  }
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]) {
+    min-height: 2.75rem;
+  }
+  :focus-visible {
+    /* Doble anillo blanco con borde negro: se ve sobre el fondo
+       oscuro, sobre los botones blancos y sobre la foto clara del
+       ticket en el recorte (2.4.7 y 1.4.11). */
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 5px #000000;
+  }
+  /* Programmatic focus targets (view headings, the skip-link target
+     and dialog containers) do not draw the control focus ring: the
+     heading/dialog itself is the visible context, and a ring around
+     the whole block would only confuse. Real controls keep it. */
+  [data-view-heading]:focus,
+  #contenido:focus,
+  [role="dialog"]:focus,
+  [role="alertdialog"]:focus {
+    outline: none;
+    box-shadow: none;
+  }
+  input[type="range"] {
+    accent-color: var(--accent);
+    min-height: 2.75rem;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    /* Sin animaciones (la línea de escaneo, el despliegue de filtros
+       y el paso de tickets se quedan quietos) ni transiciones. */
+    *, *::before, *::after {
+      animation: none !important;
+      transition: none !important;
+      scroll-behavior: auto !important;
+    }
+  }
+  @media (forced-colors: active) {
+    /* Modo de colores forzados de Windows: que el foco y los bordes
+       de los controles sigan distinguiéndose con los colores del
+       sistema. */
+    :focus-visible {
+      outline: 3px solid Highlight;
+      box-shadow: none;
+    }
+    button, input, select, textarea, a {
+      border: 1px solid ButtonText;
+    }
+  }
+}
+
+/*
+ * Internal scroll of the ticket lists on PC (two tickets visible
+ * side by side, the rest scroll inside): a slim, always-visible
+ * scrollbar in the theme's greys so it is obvious there are more
+ * tickets below. On phone and tablet the lists page one ticket at a
+ * time instead, with no internal scroll.
+ */
+.ticket-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #8a8a8a var(--surface-soft);
+  scrollbar-gutter: stable;
+}
+.ticket-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+.ticket-scroll::-webkit-scrollbar-track {
+  background: var(--surface-soft);
+  border-radius: 999px;
+}
+.ticket-scroll::-webkit-scrollbar-thumb {
+  background: #8a8a8a;
+  border-radius: 999px;
+}
+
+@keyframes scanline {
+  0% { top: 4%; }
+  50% { top: 92%; }
+  100% { top: 4%; }
+}
+.scanline {
+  animation: scanline 2.2s ease-in-out infinite;
+}
+
+/*
+ * «Filtros de búsqueda» en móvil y tablet: al presionarlo, el panel
+ * de fechas se despliega hacia abajo desde el botón. En PC el panel
+ * es `contents` (los campos van en la fila), así que no se anima nada.
+ */
+@keyframes filters-unfold {
+  from {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.filters-panel {
+  animation: filters-unfold 0.25s ease-out;
+}
+
+/*
+ * Phone/tablet ticket pager: the incoming card slides in from the
+ * side the swipe or arrow came from, so passing one by one reads as
+ * turning pages rather than the list jumping.
+ */
+@keyframes ticket-slide-next {
+  from {
+    opacity: 0;
+    transform: translateX(2.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes ticket-slide-prev {
+  from {
+    opacity: 0;
+    transform: translateX(-2.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.ticket-slide-next {
+  animation: ticket-slide-next 0.25s ease-out;
+}
+.ticket-slide-prev {
+  animation: ticket-slide-prev 0.25s ease-out;
+}
