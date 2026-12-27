@@ -71,7 +71,7 @@ export async function importTickets(
   folder: string,
 ): Promise<number> {
   const files = (await listPdfs(provider, folder)).filter(
-    // Drive solo enseña lo que ha creado la app. En Dropbox puede haber
+    // En Drive la carpeta es solo para tickets. En Dropbox puede haber
     // otros PDF: solo valen los que tienen nombre de ticket, con su fecha.
     (file) => provider === "google_drive" || parseFilename(file.filename).fecha,
   );
@@ -153,6 +153,8 @@ export async function readTicketBlob(key: string): Promise<Buffer | null> {
       or(eq(schema.tickets.pdfBlobKey, key), eq(schema.tickets.imageBlobKey, key)),
     );
   if (!row || !canRestore(row)) return null;
+  // Con el PDF ya aquí, si falta la imagen es que no se pudo sacar de él.
+  if (key === row.imageBlobKey && blobs.url(row.pdfBlobKey)) return null;
   let pending = restoring.get(row.id);
   if (!pending) {
     pending = (async () => {

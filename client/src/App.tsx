@@ -158,7 +158,7 @@ interface ImportMessage {
 }
 
 // Destination metadata. Only Drive has a preset folder
-// (TicketEscaneados/<año actual>, configured as the user has it); Dropbox
+// (TicketEscaneados, as the user asked); Dropbox
 // has none — the user writes her own destination folder for
 // it in the gear menu (empty = root), but only once that connector
 // is connected: while it is not, its card shows no folder at all and
@@ -252,7 +252,7 @@ const TOOL_BUTTON_CLASS =
 const AlertBanner = StatusBanner;
 
 // Where an upload to each destination lands, in words for the menu:
-// Drive keeps its preset TicketEscaneados/<año actual>; Dropbox
+// Drive keeps its preset TicketEscaneados; Dropbox
 // uses the destination folder the user wrote in the gear menu (root when empty).
 function cloudDestinationHint(
   provider: CloudProvider,
@@ -260,7 +260,7 @@ function cloudDestinationHint(
 ): string {
   switch (provider) {
     case "google_drive":
-      return `TicketEscaneados/${new Date().getFullYear()}`;
+      return "TicketEscaneados";
     case "dropbox":
       return folders.dropbox
         ? `Carpeta: ${folders.dropbox}`
@@ -465,7 +465,7 @@ function CloudUpload({
       {uploadingProvider && (
         <p role="status" className="mt-1.5 text-center text-sm text-[var(--dim)]">
           {uploadingProvider === "google_drive"
-            ? `Subiendo a Drive, a TicketEscaneados/${new Date().getFullYear()}… Puede tardar un poco; quedará marcado aquí aunque salgas de la app.`
+            ? "Subiendo a Drive, a TicketEscaneados… Puede tardar un poco; quedará marcado aquí aunque salgas de la app."
             : `Subiendo a ${CLOUD_META[uploadingProvider].shortName}, a ${
                 folders[uploadingProvider]
                   ? `«${folders[uploadingProvider]}»`
@@ -600,7 +600,7 @@ function CloudUpload({
 
 // Gear menu («Configuración»): where uploads go. Google Drive
 // is configured exactly as the user has it and is the default destination
-// (TicketEscaneados/<año actual>). Dropbox has no preset
+// (TicketEscaneados). Dropbox has no preset
 // folder and no conditional text: the user decides where her tickets go
 // with an editable «Carpeta de destino» field on each card (empty by
 // default = that cloud's root, created if missing, no year subfolder
@@ -716,6 +716,7 @@ function CloudSettingsPanel({
   onImport,
   onDismissImportMessage,
   passwordProtected,
+  driveReadsAll,
   folders,
   saving,
   savingFolder,
@@ -753,6 +754,7 @@ function CloudSettingsPanel({
   onImport: (provider: CloudProvider) => void;
   onDismissImportMessage: () => void;
   passwordProtected: boolean;
+  driveReadsAll: boolean;
   folders: CloudFolders;
   saving: boolean;
   savingFolder: FolderProvider | null;
@@ -824,7 +826,6 @@ function CloudSettingsPanel({
     };
   }, []);
 
-  const year = new Date().getFullYear();
   const options: {
     id: CloudProvider;
     name: string;
@@ -837,7 +838,7 @@ function CloudSettingsPanel({
       name: "Google Drive",
       connected: connected.google_drive,
       description:
-        "Ya configurado como lo tienes: al elegir Google Drive en «Subir a la nube» el PDF va a esta carpeta, creando la del año si no existe.",
+        "Al elegir Google Drive en «Subir a la nube», el PDF va a esta carpeta; se crea si no existe.",
       folderField: null,
     },
     {
@@ -945,7 +946,7 @@ function CloudSettingsPanel({
                     <span className="shrink-0">
                       <Icon d={ICONS.folder} size={18} />
                     </span>
-                    TicketEscaneados/{year}
+                    TicketEscaneados
                   </p>
                 )}
                 {option.connected && option.description && (
@@ -1067,6 +1068,31 @@ function CloudSettingsPanel({
                     {importMessage.message}
                   </AlertBanner>
                 )}
+                {option.id === "google_drive" &&
+                  option.connected &&
+                  !driveReadsAll && (
+                    <div className="mt-3 rounded-2xl bg-[var(--surface-soft)] p-3 text-sm">
+                      <p className="text-[var(--dim)]">
+                        ¿Faltan tickets? Google solo deja ver a la app los PDF
+                        que subió ella. Para leer los que ya tenías en
+                        TicketEscaneados hace falta un permiso de solo lectura;
+                        Google lo da para todo tu Drive, pero la app solo lee
+                        esa carpeta.
+                      </p>
+                      <a
+                        href={`${connectUrl}?leer=todo`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-2 flex min-h-12 w-full items-center justify-center rounded-full border-2 border-[var(--border)] px-4 text-center font-bold text-white"
+                      >
+                        Dar permiso para leerlos
+                        <span className="sr-only">
+                          {" "}
+                          (se abre en una pestaña nueva)
+                        </span>
+                      </a>
+                    </div>
+                  )}
                 {option.connected && (
                   <button
                     type="button"
@@ -1529,11 +1555,14 @@ function TicketCard({
   onView: (ticket: Ticket) => void;
   onDelete: (id: number) => void;
 }) {
+  // De un PDF que no hizo esta app no se puede sacar la imagen.
+  const [imageMissing, setImageMissing] = useState(false);
   return (
     <li className="flex min-w-0 snap-start gap-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
-      {ticket.imageUrl ? (
+      {ticket.imageUrl && !imageMissing ? (
         <img
           src={ticket.imageUrl}
+          onError={() => setImageMissing(true)}
           alt={`Escaneo de ${ticket.empresa || ticket.filename}`}
           className="h-24 w-16 shrink-0 rounded-xl border border-[var(--border)] object-cover object-top min-[420px]:h-28 min-[420px]:w-20"
           loading="lazy"
@@ -4162,6 +4191,7 @@ export function App() {
           onImport={(provider) => importTickets.mutate(provider)}
           onDismissImportMessage={() => setImportMessage(null)}
           passwordProtected={cloudQuery.data?.passwordProtected ?? false}
+          driveReadsAll={cloudQuery.data?.googleDriveReadsAll ?? false}
           folders={cloudFolders}
           saving={setCloudProvider.isPending}
           savingFolder={

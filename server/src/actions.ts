@@ -18,7 +18,7 @@
 // «Subir a la nube» on a saved ticket and picks a destination in the
 // menu it deploys does it run; that per-ticket choice never changes the
 // gear configuration. cloud.ts files the PDF: Drive keeps its configured
-// TicketEscaneados/<current year>/, while Dropbox uses the
+// TicketEscaneados/, while Dropbox uses the
 // destination folder the user wrote in the gear menu (empty = its root).
 // The result state/link is stored on the ticket row.
 
@@ -28,9 +28,11 @@ import { defineAction } from "./action";
 import { blobs } from "./blobs";
 import {
   COLUMN_PREFIX,
+  DRIVE_ROOT,
   PROVIDERS,
   disconnect,
   isConnected,
+  readsAllDrive,
   safeFileUrl,
   uploadPdf,
   type Provider,
@@ -120,13 +122,6 @@ function normalizeNumero(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-function currentYearMadrid(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Madrid",
-    year: "numeric",
-  }).format(new Date());
-}
-
 // the user's chosen Dropbox destination folder, tidied for use as a
 // path: «/Documentos//Tickets/» → «Documentos/Tickets»; empty (or only
 // slashes/dots) stays empty, which means that cloud's root. «..»
@@ -153,7 +148,7 @@ function cleanFilename(value: string): string {
 
 export async function destinationFolder(provider: Provider): Promise<string> {
   if (provider === "google_drive") {
-    return `TicketEscaneados/${currentYearMadrid()}`;
+    return DRIVE_ROOT;
   }
   const [settings] = await db.select().from(schema.cloudSettings);
   return normalizeFolder(settings?.dropboxFolder ?? "");
@@ -497,6 +492,7 @@ export const Actions = {
     response: z.object({
       provider: cloudProviderShape,
       googleDriveConnected: z.boolean(),
+      googleDriveReadsAll: z.boolean(),
       dropboxConnected: z.boolean(),
       dropboxFolder: z.string(),
       passwordProtected: z.boolean(),
@@ -509,6 +505,7 @@ export const Actions = {
       return {
         provider: row?.provider ?? "google_drive",
         googleDriveConnected: googleDrive ?? false,
+        googleDriveReadsAll: await readsAllDrive(),
         dropboxConnected: dropbox ?? false,
         dropboxFolder: row?.dropboxFolder ?? "",
         passwordProtected: Boolean(config.password),

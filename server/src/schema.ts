@@ -28,7 +28,7 @@ export const tickets = sqliteTable("tickets", {
   imageBlobKey: text("image_blob_key").notNull(),
   // Google Drive upload state, only ever set when the user chooses Drive
   // in «Subir a la nube»: '' | 'subiendo' | 'subido' | 'error'.
-  // driveFolder is like "TicketEscaneados/2026" (year at upload time).
+  // driveFolder is "TicketEscaneados" (older uploads: "TicketEscaneados/2026").
   driveStatus: text("drive_status").notNull().default(""),
   driveFileId: text("drive_file_id"),
   driveUrl: text("drive_url"),
@@ -56,7 +56,7 @@ export const tickets = sqliteTable("tickets", {
 });
 
 // Where uploads go, chosen by the user in the gear menu. One row (id 1).
-// Google Drive is the default, filing into TicketEscaneados/<año>;
+// Google Drive is the default, filing into TicketEscaneados;
 // Dropbox has NO preset folder: the user writes her own
 // ('' = the root, created if missing, no year subfolder imposed).
 export const cloudSettings = sqliteTable("cloud_settings", {
@@ -104,4 +104,6 @@ export const cloudTokens = sqliteTable("cloud_tokens", {
   accessToken: text("access_token").notNull(),
   refreshToken: text("refresh_token"),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  // Permisos que concedió el usuario, tal como los devuelve la nube.
+  scope: text("scope"),
 });

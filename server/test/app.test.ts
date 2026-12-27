@@ -222,11 +222,11 @@ test("Drive: crea las carpetas, sube y no repite", async () => {
   const { body } = await post("uploadTicket", { id, provider: "google_drive" });
   assert.equal(body.status, "subido");
   assert.equal(body.ticket.driveUrl, "https://drive.google.com/file/d/f1");
-  assert.match(body.ticket.driveFolder, /^TicketEscaneados\/\d{4}$/);
-  assert.equal(folders, 2);
+  assert.equal(body.ticket.driveFolder, "TicketEscaneados");
+  assert.equal(folders, 1);
   const upload = calls.find((call) => call.url.includes("/upload/"))!;
   const sent = (upload.init.body as Buffer).toString();
-  assert.match(sent, /"parents":\["carpeta2"\]/);
+  assert.match(sent, /"parents":\["carpeta1"\]/);
   assert.match(sent, /%PDF-1.4 prueba/);
   assert.match(sent, new RegExp(`"appProperties":{"empresa":"Bar","tipo":"ticket","numero":"N-0000${serial}","fecha":"2026-01-02"}`));
   calls = [];
@@ -267,6 +267,12 @@ test("lee los tickets que ya están en Drive y trae su PDF al abrirlo", async ()
   const drive: Fake = (url) => {
     const q = new URL(url).searchParams.get("q") ?? "";
     if (q.startsWith("name = 'TicketEscaneados'")) return [200, { files: [{ id: "raiz", name: "TicketEscaneados" }] }];
+    if (q.startsWith("mimeType = 'application/pdf'")) {
+      return [200, { files: [
+        { id: "d1", name: dia, createdTime: "2026-12-27T02:00:00Z" },
+        { id: "d4", name: "movido.pdf", createdTime: "2026-12-26T02:00:00Z" },
+      ] }];
+    }
     if (q.includes("mimeType =")) return [200, { files: [{ id: "a26", name: "2026" }] }];
     if (q.startsWith("'raiz'")) return [200, { files: [] }];
     if (!url.includes("pageToken")) {
@@ -284,7 +290,7 @@ test("lee los tickets que ya están en Drive y trae su PDF al abrirlo", async ()
   const read = () => post("importCloudTickets", { provider: "google_drive" });
   // Dos lecturas a la vez no duplican nada.
   const [a, b] = await Promise.all([read(), read()]);
-  assert.equal(a.body.imported + b.body.imported, 2);
+  assert.equal(a.body.imported + b.body.imported, 3);
   assert.deepEqual((await read()).body, { ok: true, imported: 0 });
 
   const { tickets } = (await post("listTickets", {})).body;
@@ -314,6 +320,42 @@ test("lee los tickets que ya están en Drive y trae su PDF al abrirlo", async ()
   await open(found.pdfUrl);
   assert.equal(downloads, 1);
   globalThis.fetch = simulated;
+});
+
+test("Drive: con permiso de lectura ve la carpeta de antes y sube a la que puede", async () => {
+  assert.equal((await post("getCloudSettings", {})).body.googleDriveReadsAll, false);
+  const start = await realFetch(`${base}/oauth/google_drive/start?leer=todo`, {
+    headers: { cookie },
+    redirect: "manual",
+  });
+  const scope = new URL(start.headers.get("location")!).searchParams.get("scope")!;
+  assert.match(scope, /drive\.file .*drive\.readonly$/);
+  await connect("google_drive", { access_token: "t", refresh_token: "r", expires_in: 3600, scope });
+  assert.equal((await post("getCloudSettings", {})).body.googleDriveReadsAll, true);
+
+  let forbidden = 0;
+  fake = (url, init) => {
+    if (url.includes("/upload/")) {
+      if (String(init.body).includes('"parents":["muse"]')) {
+        forbidden++;
+        return [403, {}];
+      }
+      assert.match(String(init.body), /"parents":\["propia"\]/);
+      return [200, { id: "f9" }];
+    }
+    const q = new URL(url).searchParams.get("q") ?? "";
+    // Con este permiso nunca se busca fuera de la carpeta.
+    assert.doesNotMatch(q, /^mimeType = 'application/);
+    if (q.startsWith("name = 'TicketEscaneados'")) return [200, { files: [{ id: "muse" }, { id: "propia" }] }];
+    if (q.startsWith("'muse'") && q.includes("!=")) {
+      return [200, { files: [{ id: "m1", name: "super-ticket-7-01-02-2026.pdf", createdTime: "2026-02-01T10:00:00Z" }] }];
+    }
+    return [200, { files: [] }];
+  };
+  assert.deepEqual((await post("importCloudTickets", { provider: "google_drive" })).body, { ok: true, imported: 1 });
+  const { body } = await post("uploadTicket", { id: await newTicket(), provider: "google_drive" });
+  assert.equal(body.ok, true);
+  assert.equal(forbidden, 1);
 });
 
 test("lee la carpeta de Dropbox sin tomar otros PDF por tickets", async () => {

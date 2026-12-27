@@ -284,7 +284,15 @@ app.get("/oauth/:provider/start", (c) => {
     path: "/oauth",
     maxAge: 600,
   });
-  return c.redirect(authorizeUrl(provider, redirectUri(c, provider), state));
+  return c.redirect(
+    authorizeUrl(
+      provider,
+      redirectUri(c, provider),
+      state,
+      // Lo pide el usuario en el engranaje: leer los tickets de antes.
+      c.req.query("leer") === "todo",
+    ),
+  );
 });
 
 app.get("/oauth/:provider/callback", async (c) => {

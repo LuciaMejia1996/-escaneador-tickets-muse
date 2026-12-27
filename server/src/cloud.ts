@@ -1,7 +1,8 @@
 // Google Drive y Dropbox con sus API públicas y OAuth 2.0.
 //
-// - Drive: TicketEscaneados/<año>/<fichero>, con las carpetas creadas si
-//   faltan. El permiso pedido es drive.file: la app solo ve lo que crea.
+// - Drive: TicketEscaneados/<fichero>, con la carpeta creada si falta. El
+//   permiso pedido es drive.file: la app solo ve lo que crea. Si el usuario
+//   quiere, añade drive.readonly para leer también los tickets de antes.
 // - Dropbox: la carpeta que el usuario haya escrito en el engranaje
 //   ('' = la raíz), creada si falta.
 //
@@ -37,6 +38,9 @@ export const safeFileUrl = (provider: Provider, url: string | null) =>
 const FIELDS = ["empresa", "nif", "tipo", "numero", "fecha", "hora", "total"] as const;
 export type CloudFields = Partial<Record<(typeof FIELDS)[number], string>>;
 
+const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+const DRIVE_READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+
 const OAUTH: Record<
   Provider,
   { authorizeUrl: string; tokenUrl: string; params: Record<string, string> }
@@ -45,7 +49,7 @@ const OAUTH: Record<
     authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
     tokenUrl: "https://oauth2.googleapis.com/token",
     params: {
-      scope: "https://www.googleapis.com/auth/drive.file",
+      scope: DRIVE_SCOPE,
       access_type: "offline",
       prompt: "consent",
     },
@@ -108,6 +112,7 @@ export function authorizeUrl(
   provider: Provider,
   redirectUri: string,
   state: string,
+  readAll = false,
 ): string {
   const { authorizeUrl: base, params } = OAUTH[provider];
   return `${base}?${new URLSearchParams({
@@ -116,6 +121,9 @@ export function authorizeUrl(
     redirect_uri: redirectUri,
     state,
     ...params,
+    ...(readAll && provider === "google_drive"
+      ? { scope: `${DRIVE_SCOPE} ${DRIVE_READ_SCOPE}` }
+      : {}),
   })}`;
 }
 
@@ -128,6 +136,7 @@ async function requestToken(
     access_token: string;
     refresh_token?: string;
     expires_in?: number;
+    scope?: string;
   }>(OAUTH[provider].tokenUrl, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -143,6 +152,7 @@ async function requestToken(
     // Al refrescar no se repite el token de refresco: se conserva el que
     // había.
     ...(token.refresh_token ? { refreshToken: token.refresh_token } : {}),
+    ...(token.scope ? { scope: token.scope } : {}),
   };
   await db
     .insert(schema.cloudTokens)
@@ -219,6 +229,15 @@ export async function isConnected(provider: Provider): Promise<boolean> {
   return (await accessToken(provider).catch(() => "")) !== null;
 }
 
+/** ¿Puede leer también los PDF de Drive que no subió esta app? */
+export async function readsAllDrive(): Promise<boolean> {
+  const [row] = await db
+    .select()
+    .from(schema.cloudTokens)
+    .where(eq(schema.cloudTokens.provider, "google_drive"));
+  return row?.scope?.split(" ").includes(DRIVE_READ_SCOPE) ?? false;
+}
+
 class NotConnected extends Error {}
 /** La nube ha retirado el permiso: hay que volver a conectarla. */
 class Revoked extends Error {}
@@ -249,13 +268,16 @@ type Uploaded = Pick<UploadResult, "alreadyExisted" | "fileId" | "url">;
 
 const DRIVE_FILES = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_FOLDER = "application/vnd.google-apps.folder";
-const DRIVE_ROOT = "TicketEscaneados";
+export const DRIVE_ROOT = "TicketEscaneados";
 const driveQuote = (value: string) =>
   `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 
+// Puede haber varias con ese nombre: la que creó la app y otra de antes.
+const DRIVE_ROOT_QUERY = `name = '${DRIVE_ROOT}' and mimeType = '${DRIVE_FOLDER}' and 'me' in owners`;
+
 async function uploadToDrive(
   token: string,
-  segments: string[],
+  _segments: string[],
   filename: string,
   pdf: Buffer,
   fields: CloudFields,
@@ -265,76 +287,91 @@ async function uploadToDrive(
     id: string;
     webViewLink?: string;
   }
-  async function find(name: string, parent: string, folder: boolean) {
+  async function find(q: string): Promise<DriveFile[]> {
     const query = new URLSearchParams({
-      q: `name = ${driveQuote(name)} and ${driveQuote(parent)} in parents and mimeType ${folder ? "=" : "!="} '${DRIVE_FOLDER}' and trashed = false`,
+      q: `${q} and trashed = false`,
       orderBy: "createdTime",
-      pageSize: "1",
       fields: "files(id,webViewLink)",
     });
     const { files } = await request<{ files: DriveFile[] }>(
       `${DRIVE_FILES}?${query}`,
       { headers },
     );
-    return files[0] ?? null;
+    return files;
   }
 
-  let parent = "root";
-  for (const name of segments) {
-    const folder =
-      (await find(name, parent, true)) ??
-      (await request<DriveFile>(DRIVE_FILES, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ name, mimeType: DRIVE_FOLDER, parents: [parent] }),
-      }));
-    parent = folder.id;
+  const folders = await find(DRIVE_ROOT_QUERY);
+  for (const { id } of folders) {
+    const [existing] = await find(
+      `name = ${driveQuote(filename)} and ${driveQuote(id)} in parents and mimeType != '${DRIVE_FOLDER}'`,
+    );
+    if (existing) {
+      return {
+        alreadyExisted: true,
+        fileId: existing.id,
+        url: existing.webViewLink ?? null,
+      };
+    }
   }
 
-  const existing = await find(filename, parent, false);
-  if (existing) {
-    return {
-      alreadyExisted: true,
-      fileId: existing.id,
-      url: existing.webViewLink ?? null,
-    };
-  }
-
-  const boundary = `ticket-${crypto.randomUUID()}`;
-  const metadata = JSON.stringify({
-    name: filename,
-    mimeType: "application/pdf",
-    parents: [parent],
-    // Drive admite 124 bytes por propiedad, contando su nombre.
-    appProperties: Object.fromEntries(
-      Object.entries(fields).filter(
-        ([key, value]) => value && Buffer.byteLength(key + value) <= 124,
-      ),
-    ),
-  });
-  const created = await request<DriveFile>(
-    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink",
-    {
-      method: "POST",
-      headers: {
-        ...headers,
-        "Content-Type": `multipart/related; boundary=${boundary}`,
-      },
-      body: Buffer.concat([
-        Buffer.from(
-          `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
-            `--${boundary}\r\nContent-Type: application/pdf\r\n\r\n`,
+  const uploadTo = async (parent: string): Promise<Uploaded> => {
+    const boundary = `ticket-${crypto.randomUUID()}`;
+    const metadata = JSON.stringify({
+      name: filename,
+      mimeType: "application/pdf",
+      parents: [parent],
+      // Drive admite 124 bytes por propiedad, contando su nombre.
+      appProperties: Object.fromEntries(
+        Object.entries(fields).filter(
+          ([key, value]) => value && Buffer.byteLength(key + value) <= 124,
         ),
-        pdf,
-        Buffer.from(`\r\n--${boundary}--`),
-      ]),
-    },
-  );
-  return {
-    alreadyExisted: false,
-    fileId: created.id,
-    url: created.webViewLink ?? null,
+      ),
+    });
+    const created = await request<DriveFile>(
+      "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink",
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": `multipart/related; boundary=${boundary}`,
+        },
+        body: Buffer.concat([
+          Buffer.from(
+            `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+              `--${boundary}\r\nContent-Type: application/pdf\r\n\r\n`,
+          ),
+          pdf,
+          Buffer.from(`\r\n--${boundary}--`),
+        ]),
+      },
+    );
+    return {
+      alreadyExisted: false,
+      fileId: created.id,
+      url: created.webViewLink ?? null,
+    };
   };
+
+  for (const { id } of folders) {
+    try {
+      return await uploadTo(id);
+    } catch (error) {
+      // En una carpeta que no creó la app, Google puede dejar leer pero no
+      // escribir: se prueba la siguiente o se crea una propia.
+      if (
+        !(error instanceof HttpError) ||
+        (error.status !== 403 && error.status !== 404)
+      ) {
+        throw error;
+      }
+    }
+  }
+  const folder = await request<DriveFile>(DRIVE_FILES, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ name: DRIVE_ROOT, mimeType: DRIVE_FOLDER }),
+  });
+  return uploadTo(folder.id);
 }
 
 async function uploadToDropbox(
@@ -452,7 +489,7 @@ export interface CloudFile {
 
 const isPdf = (name: string) => /\.pdf$/i.test(name);
 
-/** Los PDF de TicketEscaneados y de sus carpetas de cada año. */
+/** Los PDF de TicketEscaneados y de sus subcarpetas (antes, una por año). */
 async function listDrive(token: string): Promise<CloudFile[]> {
   interface DriveFile {
     id: string;
@@ -487,9 +524,7 @@ async function listDrive(token: string): Promise<CloudFile[]> {
     );
 
   const folders: { id: string; path: string }[] = [];
-  const roots = await list(
-    `name = '${DRIVE_ROOT}' and 'root' in parents and mimeType = '${DRIVE_FOLDER}'`,
-  );
+  const roots = await list(DRIVE_ROOT_QUERY);
   for (const root of roots) {
     folders.push({ id: root.id, path: DRIVE_ROOT });
     for (const year of await inside(root.id, true)) {
@@ -497,9 +532,11 @@ async function listDrive(token: string): Promise<CloudFile[]> {
     }
   }
   const files: CloudFile[] = [];
-  for (const { id, path } of folders) {
-    for (const file of await inside(id, false)) {
-      if (!isPdf(file.name)) continue;
+  const seen = new Set<string>();
+  const add = (found: DriveFile[], path: string) => {
+    for (const file of found) {
+      if (!isPdf(file.name) || seen.has(file.id)) continue;
+      seen.add(file.id);
       files.push({
         fileId: file.id,
         filename: file.name,
@@ -514,6 +551,12 @@ async function listDrive(token: string): Promise<CloudFile[]> {
         ),
       });
     }
+  };
+  for (const { id, path } of folders) add(await inside(id, false), path);
+  // Sin el permiso de lectura solo se ve lo que subió la app: sus PDF valen
+  // aunque el usuario los haya movido a una carpeta que la app no ve.
+  if (!(await readsAllDrive())) {
+    add(await list("mimeType = 'application/pdf' and 'me' in owners"), "");
   }
   return files;
 }
