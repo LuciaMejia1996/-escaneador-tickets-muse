@@ -25,6 +25,8 @@
 
 import { bytesToBase64 } from "./base64";
 import jsQR from "jsqr";
+import { bend, traceEdges, type EdgeCurves } from "./edge-curves";
+import { findEdgeQuads, refineCorners, scoreCorners } from "./edge-quads";
 
 export interface Crop {
   top: number; // percent of height, 0..45
@@ -755,9 +757,18 @@ function pixelsToCanvas(pixels: PixelData): HTMLCanvasElement {
 }
 
 /** Deskew a canvas and trim the white wedges, ticket filling the frame. */
-function deskewCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
+function deskewCanvas(
+  source: HTMLCanvasElement,
+  minTilt = 0,
+): HTMLCanvasElement {
   const pixels = canvasToPixels(source);
   if (!pixels) return source;
+  // A ticket cut along its own edges is already straight; rotating it over
+  // a small text tilt would only tilt the paper and bring wedges back.
+  if (minTilt > 0) {
+    const tilt = estimateTextTilt(pixels);
+    if (!tilt || Math.abs(tilt.angle) < minTilt) return source;
+  }
   const straight = trimWhitePixels(deskewPixels(pixels));
   return straight === pixels ? source : pixelsToCanvas(straight);
 }
@@ -2250,6 +2261,24 @@ interface QuadCandidate {
  * loses on blobs and mid-grey even when its text looks straight.
  */
 export function detectDocumentCorners(image: PixelData): Point[] | null {
+  if (image.width < 40 || image.height < 40) return null;
+  // First the ticket's own straight edges: local contrast, so shadows,
+  // pale tables and warm light do not matter. Only when they are not
+  // convincing does the brightness-based reading below get a say.
+  const edge = findEdgeQuads(image, 1)[0];
+  if (edge && edge.score > EDGE_TRUST) return refineCorners(image, edge.corners);
+  const byPaper = detectByPaper(image);
+  if (!edge) return byPaper;
+  if (byPaper && scoreCorners(image, byPaper) > edge.score) return byPaper;
+  return edge.score > EDGE_MINIMUM ? refineCorners(image, edge.corners) : byPaper;
+}
+
+/** Above this the four edges speak for themselves (4 full sides ≈ 3). */
+const EDGE_TRUST = 1.2;
+/** Below this the "edges" are texture, not a ticket. */
+const EDGE_MINIMUM = 0.9;
+
+function detectByPaper(image: PixelData): Point[] | null {
   const { width, height } = image;
   if (width < 40 || height < 40) return null;
   const level = paperLevel(image);
@@ -2539,6 +2568,9 @@ function homography(from: Point[], to: Point[]): number[] | null {
 export function warpPerspectivePixels(
   source: PixelData,
   corners: Point[],
+  curves: EdgeCurves | null = null,
+  maxSide = 2200,
+  pad = 0,
 ): PixelData | null {
   const src = corners.map((p) => ({
     x: p.x * source.width,
@@ -2549,7 +2581,7 @@ export function warpPerspectivePixels(
   let outW = Math.round((edge(tl, tr) + edge(bl, br)) / 2);
   let outH = Math.round((edge(tl, bl) + edge(tr, br)) / 2);
   if (outW < 40 || outH < 40) return null;
-  const scale = Math.min(1, 2200 / Math.max(outW, outH));
+  const scale = Math.min(1, maxSide / Math.max(outW, outH));
   outW = Math.max(1, Math.round(outW * scale));
   outH = Math.max(1, Math.round(outH * scale));
   const matrix = homography(
@@ -2566,6 +2598,12 @@ export function warpPerspectivePixels(
     number, number, number, number, number, number, number, number,
   ];
 
+  // `pad` keeps that many extra pixels around the quad (to look for the
+  // real paper edge there).
+  const innerW = outW;
+  const innerH = outH;
+  outW += pad * 2;
+  outH += pad * 2;
   const sData = source.data;
   const oData = new Uint8ClampedArray(outW * outH * 4);
   const maxX = source.width - 1;
@@ -2577,8 +2615,8 @@ export function warpPerspectivePixels(
   // the text smooth. Candidate scoring warps the 1200 px detection
   // image at ~1:1, so it never pays for the extra samples.
   const shrink = Math.max(
-    ((edge(tl, tr) + edge(bl, br)) / 2) / outW,
-    ((edge(tl, bl) + edge(tr, br)) / 2) / outH,
+    ((edge(tl, tr) + edge(bl, br)) / 2) / innerW,
+    ((edge(tl, bl) + edge(tr, br)) / 2) / innerH,
   );
   const offsets = shrink > 1.25 ? [-0.25, 0.25] : [0];
   const sampleCount = offsets.length * offsets.length;
@@ -2590,8 +2628,13 @@ export function warpPerspectivePixels(
       let blue = 0;
       for (const oy of offsets) {
         for (const ox of offsets) {
-          const px = x + ox;
-          const py = y + oy;
+          let px = x + ox - pad;
+          let py = y + oy - pad;
+          if (curves) {
+            const [u, v] = bend(curves, px / innerW, py / innerH);
+            px = u * innerW;
+            py = v * innerH;
+          }
           const denom = g * px + h * py + 1;
           const sx = (a * px + b * py + c) / denom;
           const sy = (d * px + e * py + f) / denom;
@@ -2632,6 +2675,26 @@ export function warpPerspectivePixels(
   return { data: oData, width: outW, height: outH };
 }
 
+/**
+ * Straighten the quad and then follow the paper's real, curved edges, so no
+ * strip of table is left beside a curled ticket and no paper is lost.
+ */
+export function flattenTicket(source: PixelData, corners: Point[]): PixelData | null {
+  const pad = 26;
+  const probe = warpPerspectivePixels(source, corners, null, 900, pad);
+  const [tl, tr, br, bl] = corners as [Point, Point, Point, Point];
+  const near = 0.012;
+  const curves = probe
+    ? traceEdges(probe, pad, pad, {
+        left: tl.x < near && bl.x < near,
+        right: tr.x > 1 - near && br.x > 1 - near,
+        top: tl.y < near && tr.y < near,
+        bottom: bl.y > 1 - near && br.y > 1 - near,
+      })
+    : null;
+  return warpPerspectivePixels(source, corners, curves);
+}
+
 /** Warp the quadrilateral (normalised corners) of a canvas, straight. */
 export function warpPerspective(
   source: HTMLCanvasElement,
@@ -2640,7 +2703,7 @@ export function warpPerspective(
   const sourceCtx = source.getContext("2d");
   if (!sourceCtx) return null;
   const sourceImage = sourceCtx.getImageData(0, 0, source.width, source.height);
-  const warped = warpPerspectivePixels(sourceImage, corners);
+  const warped = flattenTicket(sourceImage, corners);
   if (!warped) return null;
   const canvas = document.createElement("canvas");
   canvas.width = warped.width;
@@ -2760,7 +2823,7 @@ export function autoScanCrop(source: HTMLCanvasElement): {
     if (warped) {
       const areaFraction = quadArea(corners);
       return {
-        canvas: deskewCanvas(warped),
+        canvas: deskewCanvas(warped, 3),
         status: areaFraction < 0.97 ? "recortado" : "completo",
         corners,
       };
@@ -2848,8 +2911,8 @@ function expandQuadWithMargin(
  * «Detección automática» inside the interactive crop: run the same
  * detection as the automatic step on the full photo again — wherever
  * the user has dragged the points meanwhile — and hand back corners to
- * place on the ticket with roughly 1 cm of margin around it, so no
- * data at the paper's edge is cut. Falls back to the content bounding
+ * place on the ticket with a hair of margin around it, so no data at
+ * the paper's edge is cut and no background shows. Falls back to the content bounding
  * box when no quadrilateral is found; null when neither works, so the
  * editor keeps the current frame and warns instead of guessing.
  */
@@ -2868,9 +2931,8 @@ export function detectTicketCorners(source: HTMLCanvasElement): Point[] | null {
     }
   }
   if (!corners) return null;
-  // Full ~1 cm margin first; less when the ticket sits so close to the
-  // photo's edge that the full margin would not fit as a valid frame.
-  for (const fraction of [0.11, 0.08, 0.05, 0.02, 0]) {
+  // Barely outside the paper: the final cut then follows its real edge.
+  for (const fraction of [0.012, 0]) {
     const expanded = expandQuadWithMargin(corners, aspect, fraction);
     if (expanded) return expanded;
   }
@@ -2888,7 +2950,7 @@ export function applyManualCrop(
 ): HTMLCanvasElement | null {
   const warped = warpPerspective(source, corners);
   if (!warped) return null;
-  return deskewCanvas(warped);
+  return deskewCanvas(warped, 3);
 }
 
 /** Clamp a normalised coordinate inside the photo, with a hair of margin. */
