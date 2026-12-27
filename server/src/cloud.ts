@@ -173,10 +173,28 @@ export async function connect(
   });
 }
 
+/** El usuario quita la nube: sus tickets dejan de verse en la app. */
 export async function disconnect(provider: Provider): Promise<void> {
   await db
     .delete(schema.cloudTokens)
     .where(eq(schema.cloudTokens.provider, provider));
+}
+
+/** La nube ya no acepta el permiso: hay que reconectar, pero el usuario no
+ *  la ha quitado, así que sus tickets siguen a la vista. */
+async function expire(provider: Provider): Promise<void> {
+  await db
+    .update(schema.cloudTokens)
+    .set({ accessToken: "", refreshToken: null, expiresAt: new Date(0) })
+    .where(eq(schema.cloudTokens.provider, provider));
+}
+
+/** Las nubes que el usuario tiene puestas, aunque haya que reconectarlas. */
+export async function linkedProviders(): Promise<Set<Provider>> {
+  const rows = await db
+    .select({ provider: schema.cloudTokens.provider })
+    .from(schema.cloudTokens);
+  return new Set(rows.map((row) => row.provider));
 }
 
 // Un solo refresco a la vez por nube.
@@ -214,7 +232,7 @@ async function accessToken(
         error instanceof HttpError &&
         (error.body as { error?: unknown } | null)?.error === "invalid_grant"
       ) {
-        await disconnect(provider);
+        await expire(provider);
         return null;
       }
       throw error;
@@ -255,7 +273,7 @@ async function withToken<T>(
     if (!(error instanceof HttpError && error.status === 401)) throw error;
     const renewed = await accessToken(provider, true);
     if (!renewed) {
-      await disconnect(provider);
+      await expire(provider);
       throw new Revoked();
     }
     return run(renewed);

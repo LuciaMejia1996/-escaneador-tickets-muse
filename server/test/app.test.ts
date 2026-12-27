@@ -160,8 +160,11 @@ test("foto del móvil al PC, de un solo uso", async () => {
 
 test("los tickets locales caducan a las 12 horas; los de la nube no", async () => {
   const { db } = await import("../src/db");
-  const { tickets } = await import("../src/schema");
+  const { tickets, cloudTokens } = await import("../src/schema");
   const { eq } = await import("drizzle-orm");
+  db.insert(cloudTokens)
+    .values({ provider: "google_drive", accessToken: "t", expiresAt: new Date(Date.now() + 1e7) })
+    .run();
   const HOUR = 3_600_000;
   const age = (id: number, ms: number, extra = {}) =>
     db.update(tickets).set({ createdAt: new Date(Date.now() - ms), ...extra })
@@ -184,9 +187,10 @@ test("los tickets locales caducan a las 12 horas; los de la nube no", async () =
   age(atascado, 13 * HOUR, {
     dropboxStatus: "subiendo", dropboxStartedAt: new Date(Date.now() - HOUR),
   });
-  age(fallido, 13 * HOUR, { droponedriveStatus: "error" });
+  age(fallido, 13 * HOUR, { dropboxStatus: "error" });
 
   const after = await list();
+  db.delete(cloudTokens).run();
   for (const id of [vivo, subido, subiendo]) assert.ok(find(after, id));
   for (const id of [caducado, atascado, fallido]) {
     assert.equal(find(after, id), undefined);
@@ -414,6 +418,45 @@ test("Dropbox: permiso retirado, avisa y se desconecta", async () => {
   const { body } = await post("uploadTicket", { id: await newTicket(), provider: "dropbox" });
   assert.match(body.error, /Vuelve a conectarlo/);
   assert.equal((await post("getCloudSettings", {})).body.dropboxConnected, false);
+  // Caducar no es quitarla: sus tickets siguen a la vista.
+  const { tickets } = (await post("listTickets", {})).body;
+  assert.ok(tickets.some((t: any) => t.id === renewed.body.ticket.id));
+});
+
+test("al quitar una nube se ocultan sus tickets y al volver a ponerla reaparecen", async () => {
+  const list = async () => (await post("listTickets", {})).body.tickets as any[];
+  await connect("dropbox", { access_token: "t", refresh_token: "r", expires_in: 3600 });
+  fake = (url) => {
+    if (url.endsWith("/get_metadata")) return [409, {}];
+    if (url.includes("googleapis") && !url.includes("/upload/")) return [200, { files: [{ id: "propia" }] }];
+    return [200, { id: `x${calls.length}`, webViewLink: "https://drive.google.com/file/d/x" }];
+  };
+  const ids: Record<string, number> = { local: await newTicket() };
+  for (const [key, providers] of [["drive", ["google_drive"]], ["dropbox", ["dropbox"]], ["dos", ["google_drive", "dropbox"]]] as const) {
+    ids[key] = await newTicket();
+    for (const provider of providers) {
+      assert.equal((await post("uploadTicket", { id: ids[key], provider })).body.ok, true);
+    }
+  }
+  const visible = async () => {
+    const shown = new Set((await list()).map((t) => t.id));
+    return Object.keys(ids).filter((key) => shown.has(ids[key]));
+  };
+  const before = await list();
+  assert.deepEqual(await visible(), ["local", "drive", "dropbox", "dos"]);
+
+  await post("disconnectCloud", { provider: "dropbox" });
+  assert.deepEqual(await visible(), ["local", "drive", "dos"]);
+  const both = (await list()).find((t) => t.id === ids.dos);
+  assert.deepEqual([both.driveStatus, both.dropboxStatus, both.dropboxUrl], ["subido", "", null]);
+  await post("disconnectCloud", { provider: "google_drive" });
+  assert.deepEqual(await visible(), ["local"]);
+
+  for (const provider of ["google_drive", "dropbox"]) {
+    calls = [];
+    await connect(provider, { access_token: "t", refresh_token: "r", expires_in: 3600 });
+  }
+  assert.deepEqual(await list(), before);
 });
 
 test("Box y OneDrive ya no existen", async () => {
