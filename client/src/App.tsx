@@ -146,27 +146,25 @@ const ICONS = {
   ],
 };
 
-type CloudProvider =
-  | "google_drive"
-  | "microsoft_onedrive"
-  | "dropbox"
-  | "box";
-type ConnectableProvider = Exclude<CloudProvider, "microsoft_onedrive">;
+type CloudProvider = "google_drive" | "dropbox" | "microsoft_onedrive";
+// Nubes cuya carpeta de destino escribe el usuario ('' = la raíz).
+type FolderProvider = Exclude<CloudProvider, "google_drive">;
+type CloudFolders = Record<FolderProvider, string>;
 
 // Destination metadata. Only Drive has a preset folder
 // (TicketEscaneados/<año actual>, configured as the user has it); Dropbox
-// and Box have none — the user writes her own destination folder for
+// and OneDrive have none — the user writes her own destination folder for
 // each in the gear menu (empty = root), but only once that connector
 // is connected: while it is not, its card shows no folder at all and
 // offers «Conectar …» instead, which starts that cloud's OAuth sign-in
-// in a new tab (server/src/app.ts). OneDrive has no connection yet.
+// in a new tab (server/src/app.ts).
 const CLOUD_META: Record<
   CloudProvider,
   {
     shortName: string;
     fullName: string;
     hasFolder: boolean;
-    connectUrl: string | null;
+    connectUrl: string;
   }
 > = {
   google_drive: {
@@ -181,23 +179,16 @@ const CLOUD_META: Record<
     hasFolder: false,
     connectUrl: "/oauth/dropbox/start",
   },
-  box: {
-    shortName: "Box",
-    fullName: "Box",
-    hasFolder: false,
-    connectUrl: "/oauth/box/start",
-  },
   microsoft_onedrive: {
     shortName: "OneDrive",
     fullName: "Microsoft OneDrive",
     hasFolder: false,
-    connectUrl: null,
+    connectUrl: "/oauth/microsoft_onedrive/start",
   },
 };
 const CLOUD_PROVIDERS: CloudProvider[] = [
   "google_drive",
   "dropbox",
-  "box",
   "microsoft_onedrive",
 ];
 
@@ -216,13 +207,6 @@ function cloudState(ticket: Ticket, provider: CloudProvider) {
         url: ticket.dropboxUrl,
         error: ticket.dropboxError,
         uploadedAt: ticket.dropboxUploadedAt,
-      };
-    case "box":
-      return {
-        status: ticket.boxStatus,
-        url: ticket.boxUrl,
-        error: ticket.boxError,
-        uploadedAt: ticket.boxUploadedAt,
       };
     case "microsoft_onedrive":
       return {
@@ -276,13 +260,12 @@ const TOOL_BUTTON_CLASS =
 const AlertBanner = StatusBanner;
 
 // Where an upload to each destination lands, in words for the menu:
-// Drive keeps its preset TicketEscaneados/<año actual>; Dropbox/Box use
-// the destination folder the user wrote in the gear menu (root when empty);
-// OneDrive has no preset folder.
+// Drive keeps its preset TicketEscaneados/<año actual>; Dropbox/OneDrive
+// use the destination folder the user wrote in the gear menu (root when empty).
 function cloudDestinationHint(
   provider: CloudProvider,
-  folders: { dropbox: string; box: string },
-): string | null {
+  folders: CloudFolders,
+): string {
   switch (provider) {
     case "google_drive":
       return `TicketEscaneados/${new Date().getFullYear()}`;
@@ -290,26 +273,24 @@ function cloudDestinationHint(
       return folders.dropbox
         ? `Carpeta: ${folders.dropbox}`
         : "Raíz de Dropbox";
-    case "box":
-      return folders.box ? `Carpeta: ${folders.box}` : "Raíz de Box";
     case "microsoft_onedrive":
-      return null;
+      return folders.microsoft_onedrive
+        ? `Carpeta: ${folders.microsoft_onedrive}`
+        : "Raíz de OneDrive";
   }
 }
 
 // The cloud button sits right above «Descargar» on every saved ticket
 // (the user's request) and always says «Subir a la nube»: pressing it
 // deploys a menu with the available destinations (Google Drive,
-// Dropbox and Box, plus Microsoft OneDrive anulado: visible, dimmed
-// and impossible to choose, with its «No disponible todavía»
-// notice, until it is implemented), each with its real state
+// Dropbox and Microsoft OneDrive), each with its real state
 // (conectado / sin conectar). Choosing a connected destination uploads
 // this ticket there with that destination's configuration; choosing one
 // that is not connected warns in red without losing the ticket. The
 // menu choice is per ticket and never changes the gear configuration
 // (the gear's chosen destination is only marked «Elegido» in the menu).
 // Uploads only ever run on her choice. A ticket already in a cloud
-// keeps its «En Drive»/«En Dropbox»/«En Box» link as it was, and a
+// keeps its «En Drive»/«En Dropbox»/«En OneDrive» link as it was, and a
 // failed upload keeps «Reintentar subida», which reopens the menu so
 // she can retry the same destination or pick another.
 //
@@ -336,8 +317,8 @@ function CloudUpload({
   // but never overwritten by a menu choice.
   gearProvider: CloudProvider;
   connected: Record<CloudProvider, boolean>;
-  // the user's chosen folders for Dropbox/Box ('' = root).
-  folders: { dropbox: string; box: string };
+  // the user's chosen folders for Dropbox/OneDrive ('' = root).
+  folders: CloudFolders;
   startingProvider: CloudProvider | null;
   localError: { provider: CloudProvider; message: string } | null;
   // Green sign for the upload that has just finished well, held by the
@@ -393,7 +374,7 @@ function CloudUpload({
 
   // Already in a cloud (whichever destination the menu chose last time):
   // the button stays as its link there, «En Drive»/«En Dropbox»/«En
-  // Box», one line, normal size like «Descargar» (the user's request).
+  // OneDrive», one line, normal size like «Descargar» (the user's request).
   // The most recent upload wins; the gear destination breaks ties.
   const uploadedProvider =
     CLOUD_PROVIDERS.filter(
@@ -497,11 +478,11 @@ function CloudUpload({
         <p role="status" className="mt-1.5 text-center text-sm text-[var(--dim)]">
           {uploadingProvider === "google_drive"
             ? `Subiendo a Drive, a TicketEscaneados/${new Date().getFullYear()}… Puede tardar un poco; quedará marcado aquí aunque salgas de la app.`
-            : uploadingProvider === "dropbox" || uploadingProvider === "box"
-              ? folders[uploadingProvider]
-                ? `Subiendo a ${CLOUD_META[uploadingProvider].shortName}, a «${folders[uploadingProvider]}»… Puede tardar un poco; quedará marcado aquí aunque salgas de la app.`
-                : `Subiendo a ${CLOUD_META[uploadingProvider].shortName}, a la raíz… Puede tardar un poco; quedará marcado aquí aunque salgas de la app.`
-              : `Subiendo a ${CLOUD_META[uploadingProvider].shortName}… Puede tardar un poco; quedará marcado aquí aunque salgas de la app.`}
+            : `Subiendo a ${CLOUD_META[uploadingProvider].shortName}, a ${
+                folders[uploadingProvider]
+                  ? `«${folders[uploadingProvider]}»`
+                  : "la raíz"
+              }… Puede tardar un poco; quedará marcado aquí aunque salgas de la app.`}
         </p>
       )}
       {errorMessage && dismissedError !== errorMessage && (
@@ -569,23 +550,12 @@ function CloudUpload({
                 const failedBefore =
                   cloudState(ticket, provider).status === "error" ||
                   localError?.provider === provider;
-                // Microsoft OneDrive está anulado (the user's request):
-                // visible but dimmed and impossible to choose until
-                // its connection is implemented.
-                const disabled = provider === "microsoft_onedrive";
                 return (
                   <button
                     key={provider}
                     type="button"
-                    disabled={disabled}
-                    className={`flex min-h-16 w-full min-w-0 items-center gap-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-white ${
-                      // Anulado pero legible: solo un poco atenuado,
-                      // para que «No disponible todavía» se
-                      // lea con contraste suficiente.
-                      disabled ? "cursor-not-allowed opacity-80" : ""
-                    }`}
+                    className="flex min-h-16 w-full min-w-0 items-center gap-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-white"
                     onClick={() => {
-                      if (disabled) return;
                       setMenuOpen(false);
                       onUpload(ticket, provider);
                     }}
@@ -604,11 +574,6 @@ function CloudUpload({
                       {hint && (
                         <span className="mt-0.5 block text-sm break-words text-[var(--dim)]">
                           {hint}
-                        </span>
-                      )}
-                      {provider === "microsoft_onedrive" && (
-                        <span className="mt-0.5 block text-xs font-semibold text-[var(--dim)]">
-                          No disponible todavía
                         </span>
                       )}
                       {failedBefore && (
@@ -647,26 +612,22 @@ function CloudUpload({
 
 // Gear menu («Configuración»): where uploads go. Google Drive
 // is configured exactly as the user has it and is the default destination
-// (TicketEscaneados/<año actual>). Dropbox and Box have no preset
+// (TicketEscaneados/<año actual>). Dropbox and OneDrive have no preset
 // folder and no conditional text: the user decides where her tickets go
 // with an editable «Carpeta de destino» field on each card (empty by
 // default = that cloud's root, created if missing, no year subfolder
 // imposed), saved in the configuration; each card shows its real
-// connection state. A connector that is not connected (Dropbox, Box,
-// or Google Drive if it ever were) shows no folder at all — neither
+// connection state. A connector that is not connected shows no folder at all — neither
 // «Carpeta de destino»/«Guardar carpeta» nor Drive's preset folder —
 // and pressing it takes the user to that cloud's permission
-// page in a new tab («Conectar Dropbox», «Conectar Box», «Conectar
+// page in a new tab («Conectar Dropbox», «Conectar Microsoft OneDrive», «Conectar
 // Google Drive»); it cannot be chosen as destination until it is
 // connected. On returning, the connection state is re-checked (when
 // the panel opens, when the window regains focus or becomes visible
 // again, and with the «Comprobar si ya está conectado» button), so a
 // freshly connected card turns «Conectado» and only then shows its
-// folder and its «Usar …» button. Microsoft OneDrive está anulado:
-// it shows only its name, «Sin conectar» and the «Conector no
-// existente todavía» notice, dimmed, with its button disabled — it
-// cannot be chosen until its connection is implemented, and it has no
-// preset folder. Choosing a connected destination saves the choice;
+// folder and its «Usar …» button.
+// Choosing a connected destination saves the choice;
 // trying to upload to one that is not connected warns in red without
 // losing the ticket or touching the others. At the end of the panel, in order:
 // the blue «Descargar todos los tickets (ZIP)», «Sincronizar local
@@ -691,12 +652,12 @@ function DestinationFolderField({
   saving,
   onSave,
 }: {
-  provider: "dropbox" | "box";
+  provider: FolderProvider;
   name: string;
   placeholder: string;
   value: string;
   saving: boolean;
-  onSave: (provider: "dropbox" | "box", folder: string) => void;
+  onSave: (provider: FolderProvider, folder: string) => void;
 }) {
   const [draft, setDraft] = useState(value);
   const [justSaved, setJustSaved] = useState(false);
@@ -793,12 +754,12 @@ function CloudSettingsPanel({
   connectionsLoading: boolean;
   refreshingConnections: boolean;
   onRefreshConnections: () => void;
-  onDisconnect: (provider: ConnectableProvider) => void;
+  onDisconnect: (provider: CloudProvider) => void;
   disconnecting: boolean;
   passwordProtected: boolean;
-  folders: { dropbox: string; box: string };
+  folders: CloudFolders;
   saving: boolean;
-  savingFolder: "dropbox" | "box" | null;
+  savingFolder: FolderProvider | null;
   saveError: string;
   // Every ticket in the app, local and cloud: what the blue ZIP holds.
   totalTicketCount: number;
@@ -818,7 +779,7 @@ function CloudSettingsPanel({
   deleteLocalMessage: string;
   onDismissDeleteLocalMessage: () => void;
   onChoose: (provider: CloudProvider) => void;
-  onSaveFolder: (provider: "dropbox" | "box", folder: string) => void;
+  onSaveFolder: (provider: FolderProvider, folder: string) => void;
   onRequestDeleteAllLocal: () => void;
   onClose: () => void;
 }) {
@@ -893,20 +854,11 @@ function CloudSettingsPanel({
       folderField: { placeholder: "Mis tickets" },
     },
     {
-      id: "box",
-      name: "Box",
-      connected: connected.box,
-      description: null,
-      folderField: { placeholder: "Documentos/Tickets" },
-    },
-    {
       id: "microsoft_onedrive",
       name: "Microsoft OneDrive",
-      connected: false,
-      // No folder and no description: the user does not want a preset
-      // save place for OneDrive, in case she uses another one.
+      connected: connected.microsoft_onedrive,
       description: null,
-      folderField: null,
+      folderField: { placeholder: "Documentos/Tickets" },
     },
   ];
 
@@ -959,29 +911,20 @@ function CloudSettingsPanel({
         <div className="mt-4 flex flex-col gap-3">
           {options.map((option) => {
             const selected = provider === option.id;
-            // Microsoft OneDrive está anulado (the user's request):
-            // visible but dimmed, and its button cannot choose it
-            // until its connection is implemented.
-            const disabled = option.id === "microsoft_onedrive";
             // A real connector that is not connected yet: no folder
             // on its card, and pressing it goes to its permission
             // page instead of choosing it as destination.
             const connectUrl = CLOUD_META[option.id].connectUrl;
-            const notConnected =
-              !disabled && !connectionsLoading && !option.connected;
+            const notConnected = !connectionsLoading && !option.connected;
             return (
               <section
                 key={option.id}
-                aria-label={
-                  disabled
-                    ? `${option.name}, no disponible todavía`
-                    : option.name
-                }
+                aria-label={option.name}
                 className={`rounded-3xl bg-[var(--surface)] p-4 ${
-                  selected && !disabled
+                  selected
                     ? "border-2 border-[var(--accent)]"
                     : "border border-[var(--border)]"
-                } ${disabled ? "opacity-85" : ""}`}
+                }`}
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-lg font-bold">{option.name}</h3>
@@ -989,7 +932,7 @@ function CloudSettingsPanel({
                     <span className="rounded-full bg-[var(--success-bg)] px-2.5 py-0.5 text-xs font-bold text-[var(--success)]">
                       Conectado
                     </span>
-                  ) : connectionsLoading && !disabled ? (
+                  ) : connectionsLoading ? (
                     <span className="rounded-full bg-[var(--surface-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--dim)]">
                       Comprobando…
                     </span>
@@ -1006,7 +949,7 @@ function CloudSettingsPanel({
                 </div>
                 {/* The folder only appears once the connector is
                     connected: Drive's preset folder and description,
-                    and Dropbox/Box's «Carpeta de destino» field with
+                    and Dropbox/OneDrive's «Carpeta de destino» field with
                     its «Guardar carpeta» button. */}
                 {option.connected && CLOUD_META[option.id].hasFolder && (
                   <p className="mt-2 flex items-center gap-2 font-mono text-sm break-all text-[var(--dim)]">
@@ -1023,7 +966,7 @@ function CloudSettingsPanel({
                 )}
                 {option.connected &&
                   option.folderField &&
-                  (option.id === "dropbox" || option.id === "box") && (
+                  option.id !== "google_drive" && (
                     <DestinationFolderField
                       provider={option.id}
                       name={option.name}
@@ -1033,12 +976,7 @@ function CloudSettingsPanel({
                       onSave={onSaveFolder}
                     />
                   )}
-                {option.id === "microsoft_onedrive" && (
-                  <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
-                    No disponible todavía
-                  </p>
-                )}
-                {notConnected && connectUrl ? (
+                {notConnected ? (
                   <>
                     <p className="mt-2 text-sm text-[var(--dim)]">
                       Todavía no está conectado. Pulsa «Conectar{" "}
@@ -1080,7 +1018,6 @@ function CloudSettingsPanel({
                   <button
                     type="button"
                     aria-disabled={
-                      disabled ||
                       selected ||
                       saving ||
                       connectionsLoading ||
@@ -1088,19 +1025,13 @@ function CloudSettingsPanel({
                     }
                     aria-pressed={selected}
                     aria-busy={saving || undefined}
-                    aria-label={
-                      disabled
-                        ? `Usar ${option.name}: no disponible todavía`
-                        : undefined
-                    }
                     className={
-                      disabled || selected || connectionsLoading
+                      selected || connectionsLoading
                         ? "mt-3 flex min-h-12 w-full cursor-not-allowed items-center justify-center gap-2 rounded-full bg-[var(--surface-soft)] px-4 font-bold text-[var(--dim)]"
                         : "mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-4 font-bold text-[var(--on-accent)] aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
                     }
                     onClick={() => {
                       if (
-                        disabled ||
                         selected ||
                         saving ||
                         connectionsLoading
@@ -1110,9 +1041,9 @@ function CloudSettingsPanel({
                       onChoose(option.id);
                     }}
                   >
-                    {connectionsLoading && !disabled ? (
+                    {connectionsLoading ? (
                       "Comprobando conexión…"
-                    ) : selected && !disabled ? (
+                    ) : selected ? (
                       <>
                         <Icon d={ICONS.check} size={18} /> Destino actual
                       </>
@@ -1121,18 +1052,13 @@ function CloudSettingsPanel({
                     )}
                   </button>
                 )}
-                {option.connected && option.id !== "microsoft_onedrive" && (
+                {option.connected && (
                   <button
                     type="button"
                     aria-disabled={disconnecting || undefined}
                     className="mt-2 w-full rounded-full px-4 text-sm font-semibold text-[var(--dim)] underline"
                     onClick={() => {
-                      if (
-                        !disconnecting &&
-                        option.id !== "microsoft_onedrive"
-                      ) {
-                        onDisconnect(option.id);
-                      }
+                      if (!disconnecting) onDisconnect(option.id);
                     }}
                   >
                     Desconectar {option.name}
@@ -1151,9 +1077,7 @@ function CloudSettingsPanel({
               className="mt-4 text-sm font-semibold"
               onClose={() => setDismissedNotConnected(provider)}
             >
-              {provider === "microsoft_onedrive"
-                ? "Microsoft OneDrive todavía no está disponible, así que no se puede elegir: elige otro destino de arriba. Tus tickets seguirán en la app hasta que caduquen, a las 12 horas, y los que ya están en la nube no se tocan."
-                : `${CLOUD_META[provider].fullName} está elegido pero no está conectado, así que las subidas no podrán hacerse hasta que lo conectes con el botón «Conectar ${CLOUD_META[provider].fullName}» de su tarjeta. Tus tickets seguirán en la app hasta que caduquen, a las 12 horas, y los que ya están en la nube no se tocan.`}
+              {`${CLOUD_META[provider].fullName} está elegido pero no está conectado, así que las subidas no podrán hacerse hasta que lo conectes con el botón «Conectar ${CLOUD_META[provider].fullName}» de su tarjeta. Tus tickets seguirán en la app hasta que caduquen, a las 12 horas, y los que ya están en la nube no se tocan.`}
             </AlertBanner>
           )}
         {saveError && dismissedSaveError !== saveError && (
@@ -1304,10 +1228,8 @@ function CloudSettingsPanel({
 // «Sincronizar local con la nube» (Configuración, debajo del botón
 // azul del ZIP y encima de «Borrar todo»): an overlaid window whose
 // options depend on which connectors are connected at that moment —
-// Google Drive, Dropbox and Box only appear if they are connected
-// (the connection state is re-checked when the window opens), and
-// Microsoft OneDrive stays anulado, visible but impossible to choose,
-// as everywhere else. Choosing a destination uploads every ticket
+// each cloud only appears if it is connected (the connection state is
+// re-checked when the window opens). Choosing a destination uploads every ticket
 // still only local to it, one by one with progress; the ones already
 // in a cloud are not touched and a file already at the destination
 // is never duplicated. The result shows as a green sign when all has
@@ -1329,7 +1251,7 @@ function SyncCloudMenu({
 }: {
   gearProvider: CloudProvider;
   connected: Record<CloudProvider, boolean>;
-  folders: { dropbox: string; box: string };
+  folders: CloudFolders;
   // Tickets still only local (what would be uploaded) and tickets
   // already in a cloud (left untouched), search aside.
   localTicketCount: number;
@@ -1367,9 +1289,7 @@ function SyncCloudMenu({
     };
   }, []);
 
-  const available = CLOUD_PROVIDERS.filter(
-    (provider) => provider !== "microsoft_onedrive" && connected[provider],
-  );
+  const available = CLOUD_PROVIDERS.filter((provider) => connected[provider]);
 
   return (
     <div
@@ -1506,7 +1426,7 @@ function SyncCloudMenu({
                   >
                     Ahora mismo no hay ninguna nube conectada, así que
                     no se puede sincronizar. Conecta Google Drive,
-                    Dropbox o Box en Configuración y vuelve a intentarlo; tus
+                    Dropbox u OneDrive en Configuración y vuelve a intentarlo; tus
                     tickets seguirán en la app hasta que caduquen, a las 12
                     horas.
                   </AlertBanner>
@@ -1548,26 +1468,6 @@ function SyncCloudMenu({
                       </button>
                     );
                   })}
-                  {/* Microsoft OneDrive está anulado: visible pero
-                      imposible de elegir hasta que exista su
-                      conexión, igual que en el resto de la app. */}
-                  <button
-                    type="button"
-                    disabled
-                    className="flex min-h-16 w-full min-w-0 cursor-not-allowed items-center gap-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-white opacity-80"
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span className="text-lg font-bold">
-                        Microsoft OneDrive
-                      </span>
-                      <span className="mt-0.5 block text-xs font-semibold text-[var(--dim)]">
-                        No disponible todavía
-                      </span>
-                    </span>
-                    <span className="shrink-0 rounded-full bg-[var(--error-bg)] px-2.5 py-0.5 text-xs font-bold text-[var(--error)]">
-                      Sin conectar
-                    </span>
-                  </button>
                 </div>
               </>
             )}
@@ -1605,7 +1505,7 @@ function TicketCard({
   ticket: Ticket;
   gearProvider: CloudProvider;
   connected: Record<CloudProvider, boolean>;
-  folders: { dropbox: string; box: string };
+  folders: CloudFolders;
   startingProvider: CloudProvider | null;
   localError: { provider: CloudProvider; message: string } | null;
   successMessage: string | null;
@@ -1761,7 +1661,7 @@ function TicketList({
   resetKey: string;
   gearProvider: CloudProvider;
   connected: Record<CloudProvider, boolean>;
-  folders: { dropbox: string; box: string };
+  folders: CloudFolders;
   startingTicketId: number | null;
   startingProvider: CloudProvider | null;
   cloudLocalError: {
@@ -2115,7 +2015,7 @@ export function App() {
     queryKey: ["tickets"],
     queryFn: () => api.listTickets({}),
     // While a cloud upload is in flight, keep checking so «Subiendo…»
-    // turns into «En Drive/Dropbox/Box» (or the error) without reloading.
+    // turns into «En Drive/Dropbox/OneDrive» (or the error) without reloading.
     refetchInterval: (query) =>
       query.state.data?.tickets.some((t) =>
         CLOUD_PROVIDERS.some(
@@ -2146,13 +2046,12 @@ export function App() {
   const cloudConnected: Record<CloudProvider, boolean> = {
     google_drive: cloudQuery.data?.googleDriveConnected ?? false,
     dropbox: cloudQuery.data?.dropboxConnected ?? false,
-    box: cloudQuery.data?.boxConnected ?? false,
-    microsoft_onedrive: false,
+    microsoft_onedrive: cloudQuery.data?.microsoftOneDriveConnected ?? false,
   };
-  // the user's chosen destination folders for Dropbox/Box ('' = root).
+  // the user's chosen destination folders for Dropbox/OneDrive ('' = root).
   const cloudFolders = {
     dropbox: cloudQuery.data?.dropboxFolder ?? "",
-    box: cloudQuery.data?.boxFolder ?? "",
+    microsoft_onedrive: cloudQuery.data?.onedriveFolder ?? "",
   };
   const [showCloudSettings, setShowCloudSettings] = useState(false);
   const [cloudSettingsError, setCloudSettingsError] = useState("");
@@ -2728,9 +2627,6 @@ export function App() {
   // la nube» menu and by «Sincronizar local con la nube» (which runs
   // it for every local ticket, one after another).
   async function uploadTicketPdf(ticket: Ticket, provider: CloudProvider) {
-    if (provider === "microsoft_onedrive") {
-      throw new Error("OneDrive no está disponible");
-    }
     return api.uploadTicket({ id: ticket.id, provider });
   }
 
@@ -2777,8 +2673,6 @@ export function App() {
   });
 
   function handleCloudUpload(ticket: Ticket, provider: CloudProvider) {
-    // OneDrive está anulado: ni el menú ni ningún otro camino lo sube.
-    if (provider === "microsoft_onedrive") return;
     cloudUpload.mutate({ ticket, provider });
   }
 
@@ -2877,8 +2771,7 @@ export function App() {
   }
 
   async function runSync(provider: CloudProvider) {
-    // OneDrive está anulado: ni el menú ni ningún otro camino lo sube.
-    if (provider === "microsoft_onedrive" || syncingRef.current) return;
+    if (syncingRef.current) return;
     syncingRef.current = true;
     const local = tickets.filter((t) => !ticketInCloud(t));
     const alreadyInCloud = tickets.length - local.length;
@@ -2993,12 +2886,7 @@ export function App() {
     mutationFn: (provider: CloudProvider) =>
       api.setCloudProvider({ provider }),
     onMutate: () => setCloudSettingsError(""),
-    onSuccess: (result) => {
-      if (!result.ok) {
-        setCloudSettingsError(
-          "Microsoft OneDrive todavía no está disponible: elige otro destino.",
-        );
-      }
+    onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["cloud-settings"] });
     },
     onError: () => {
@@ -3009,7 +2897,7 @@ export function App() {
   });
 
   const disconnectCloud = useMutation({
-    mutationFn: (provider: ConnectableProvider) =>
+    mutationFn: (provider: CloudProvider) =>
       api.disconnectCloud({ provider }),
     onMutate: () => setCloudSettingsError(""),
     onSuccess: () =>
@@ -3020,7 +2908,7 @@ export function App() {
   });
 
   const setCloudFolder = useMutation({
-    mutationFn: (args: { provider: "dropbox" | "box"; folder: string }) =>
+    mutationFn: (args: { provider: FolderProvider; folder: string }) =>
       api.setCloudFolder(args),
     onMutate: () => setCloudSettingsError(""),
     onSuccess: () => {
@@ -3124,7 +3012,7 @@ export function App() {
   }, [confirmDeleteId, confirmDeleteAllLocal]);
 
   // The just-saved screen follows the live row, so a cloud upload started
-  // there shows «Subiendo…» → «En Drive/Dropbox/Box» without leaving the screen.
+  // there shows «Subiendo…» → «En Drive/Dropbox/OneDrive» without leaving the screen.
   const savedTicketLive = savedTicket
     ? (tickets.find((t) => t.id === savedTicket.id) ?? savedTicket)
     : null;
@@ -3192,8 +3080,8 @@ export function App() {
 
   // Two categories (the user's request): tickets still only saved locally
   // on top, and below «Tickets en la nube» with the ones already
-  // uploaded to any destination (Drive, Dropbox, Box, or OneDrive the
-  // day it can connect). Uploading one moves it from the first to the
+  // uploaded to any destination (Drive, Dropbox or
+  // OneDrive). Uploading one moves it from the first to the
   // second; one still uploading or with a failed upload stays local
   // until it is really in a cloud. Switching destination never moves
   // a ticket back. The search filters both.
@@ -3272,7 +3160,7 @@ export function App() {
         className="mx-auto w-full max-w-[1100px] min-w-0 px-4 pb-10 sm:px-6"
       >
         {/* Gear in the corner: opens «Configuración» to choose
-            Google Drive, Dropbox, Box or Microsoft OneDrive as destination. */}
+            Google Drive, Dropbox or Microsoft OneDrive as destination. */}
         <div className="flex justify-end pt-3">
           <button
             type="button"
@@ -4304,7 +4192,7 @@ export function App() {
               solo en esta app, con su PDF e imagen. No se{" "}
               {deletableLocalCount === 1 ? "podrá" : "podrán"} recuperar.
               Los tickets ya subidos a la nube no se tocan: seguirán en
-              Drive, Dropbox o Box y en «Tickets en la nube».
+              Drive, Dropbox u OneDrive y en «Tickets en la nube».
               {uploadingLocalCount > 0 &&
                 ` ${uploadingLocalCount} ${
                   uploadingLocalCount === 1

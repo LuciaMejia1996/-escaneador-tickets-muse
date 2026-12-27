@@ -89,9 +89,8 @@ No sirven los alojamientos sin disco (GitHub Pages, Vercel, Netlify).
   imagen, a las 12 horas de guardarlos. Cada uno muestra cuándo. Los ya subidos
   a una nube no caducan en la app.
 - Subida manual a la nube, solo cuando el usuario pulsa: Google Drive
-  (carpeta `TicketEscaneados/<año actual>`, creada si no existe), Dropbox o Box
-  (carpeta elegida por el usuario). Microsoft OneDrive aparece como «no
-  disponible todavía».
+  (carpeta `TicketEscaneados/<año actual>`, creada si no existe), Dropbox o
+  Microsoft OneDrive (carpeta elegida por el usuario).
 - Descarga de todos los tickets en un ZIP, sincronización de los locales con
   la nube y borrado con confirmación.
 - Interfaz en español, blanco y negro, responsive para móvil y PC, con
@@ -122,11 +121,16 @@ engranaje de la app. La URI de redirección es la dirección de tu app más:
 |---|---|---|---|
 | Google Drive | [console.cloud.google.com](https://console.cloud.google.com/apis/credentials): activa «Google Drive API» y crea un cliente OAuth de tipo «Aplicación web» | `/oauth/google_drive/callback` | `drive.file` |
 | Dropbox | [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps): «Scoped access», «Full Dropbox» | `/oauth/dropbox/callback` | `files.content.write`, `files.metadata.read` |
-| Box | [app.box.com/developers/console](https://app.box.com/developers/console): «Custom App», OAuth 2.0 | `/oauth/box/callback` | Leer y escribir ficheros |
+| Microsoft OneDrive | [entra.microsoft.com](https://entra.microsoft.com): «Registros de aplicaciones», con cuentas personales de Microsoft y plataforma «Web» | `/oauth/microsoft_onedrive/callback` | `Files.ReadWrite`, `offline_access` |
 
 Google solo admite `http://` para `localhost`; para cualquier otra dirección
 exige HTTPS. Mientras la aplicación de Google esté «en pruebas», la conexión
 caduca a los 7 días: publícala para que dure.
+
+Las variables de OneDrive son `MICROSOFT_CLIENT_ID` («Id. de aplicación») y
+`MICROSOFT_CLIENT_SECRET` (el «Valor» del secreto, que caduca: renuévalo antes).
+Solo admite cuentas personales, no las de empresa o centro educativo, y su
+permiso alcanza a todos los ficheros de ese OneDrive.
 
 Con `drive.file` la app solo ve lo que ella misma crea. Si ya tenías una carpeta
 `TicketEscaneados` hecha desde Muse, no la verá y creará otra con el mismo nombre.

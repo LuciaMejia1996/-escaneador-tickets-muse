@@ -8,7 +8,7 @@ import { serve, type ServerType } from "@hono/node-server";
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "tickets-test-"));
 process.env.APP_PASSWORD = "secreta";
 process.env.PUBLIC_URL = "https://tickets.example";
-for (const name of ["GOOGLE", "DROPBOX", "BOX"]) {
+for (const name of ["GOOGLE", "DROPBOX", "MICROSOFT"]) {
   process.env[`${name}_CLIENT_ID`] = "id";
   process.env[`${name}_CLIENT_SECRET`] = "clave";
 }
@@ -180,11 +180,11 @@ test("los tickets locales caducan a las 12 horas; los de la nube no", async () =
   age(vivo, 12 * HOUR - 60_000);
   age(caducado, 12 * HOUR);
   age(subido, 100 * HOUR, { driveStatus: "subido" });
-  age(subiendo, 13 * HOUR, { boxStatus: "subiendo", boxStartedAt: new Date() });
+  age(subiendo, 13 * HOUR, { onedriveStatus: "subiendo", onedriveStartedAt: new Date() });
   age(atascado, 13 * HOUR, {
-    boxStatus: "subiendo", boxStartedAt: new Date(Date.now() - HOUR),
+    onedriveStatus: "subiendo", onedriveStartedAt: new Date(Date.now() - HOUR),
   });
-  age(fallido, 13 * HOUR, { dropboxStatus: "error" });
+  age(fallido, 13 * HOUR, { droponedriveStatus: "error" });
 
   const after = await list();
   for (const id of [vivo, subido, subiendo]) assert.ok(find(after, id));
@@ -201,10 +201,10 @@ test("los tickets locales caducan a las 12 horas; los de la nube no", async () =
 
 test("nube sin conectar: avisa y no pierde el ticket", async () => {
   const id = await newTicket();
-  const { body } = await post("uploadTicket", { id, provider: "box" });
+  const { body } = await post("uploadTicket", { id, provider: "microsoft_onedrive" });
   assert.equal(body.ok, false);
   assert.match(body.error, /no está conectado/);
-  assert.equal(body.ticket.boxStatus, "error");
+  assert.equal(body.ticket.onedriveStatus, "error");
   assert.equal(calls.length, 0);
 });
 
@@ -257,23 +257,65 @@ test("Dropbox: refresca el token una vez y escapa los acentos", async () => {
   );
 });
 
-test("Box: carpeta y fichero que ya existen; permiso retirado", async () => {
-  await connect("box", { access_token: "t", refresh_token: "r", expires_in: 3600 });
-  await post("setCloudFolder", { provider: "box", folder: "Tickets" });
-  fake = (url) =>
-    url.endsWith("/folders")
-      ? [409, { context_info: { conflicts: [{ id: "77" }] } }]
-      : [409, { context_info: { conflicts: { id: "88" } } }];
-  const first = await post("uploadTicket", { id: await newTicket(), provider: "box" });
-  assert.equal(first.body.alreadyExisted, true);
-  assert.equal(first.body.ticket.boxUrl, "https://app.box.com/file/88");
-  const form = calls.at(-1)!.init.body as FormData;
-  assert.match(String(form.get("attributes")), /"parent":\{"id":"77"\}/);
+test("OneDrive: renueva el token, sube a la carpeta y no pisa ni repite", async () => {
+  const provider = "microsoft_onedrive";
+  await connect(provider, { access_token: "viejo", refresh_token: "r1", expires_in: 1 });
+  await post("setCloudFolder", { provider, folder: "Mis tickets/Año #1" });
+  assert.equal((await post("setCloudProvider", { provider })).body.ok, true);
+  const refreshes: string[] = [];
+  let expires = 1;
+  const token = (init: RequestInit): [number, unknown] => {
+    refreshes.push((init.body as URLSearchParams).get("refresh_token")!);
+    return [200, { access_token: "nuevo", refresh_token: `r${refreshes.length + 1}`, expires_in: expires }];
+  };
+  const webUrl = "https://onedrive.live.com?cid=1&id=2";
+  fake = (url, init) => {
+    if (url.includes("/oauth2/")) return token(init);
+    return init.method === "PUT" ? [201, { id: "o1", webUrl }] : [404, {}];
+  };
+  const settings = (await post("getCloudSettings", {})).body;
+  assert.equal(settings.microsoftOneDriveConnected, true);
+  assert.equal(settings.provider, provider);
+  expires = 3600;
+  const id = await newTicket();
+  const { body } = await post("uploadTicket", { id, provider });
+  // Microsoft da un token de refresco nuevo cada vez: hay que usar el último.
+  assert.deepEqual(refreshes, ["r1", "r2"]);
+  assert.equal(body.status, "subido");
+  assert.equal(body.alreadyExisted, false);
+  assert.equal(body.ticket.onedriveUrl, webUrl);
+  assert.equal(body.ticket.onedriveFolder, "Mis tickets/Año #1");
+  assert.equal(body.ticket.expiresAt, null);
+  const put = calls.at(-1)!;
+  assert.equal(
+    put.url,
+    `https://graph.microsoft.com/v1.0/me/drive/root:/Mis%20tickets/A%C3%B1o%20%231/Bar-%C3%91o%C3%B1o-${serial}.pdf:/content?@microsoft.graph.conflictBehavior=fail`,
+  );
+  assert.equal((put.init.headers as Record<string, string>).Authorization, "Bearer nuevo");
+  assert.equal(Buffer.from(put.init.body as Uint8Array).toString(), "%PDF-1.4 prueba");
+
+  calls = [];
+  fake = () => [200, { id: "o2", webUrl }];
+  const exists = await post("uploadTicket", { id: await newTicket(), provider });
+  assert.equal(exists.body.alreadyExisted, true);
+  assert.ok(calls.every((call) => call.init.method !== "PUT"));
+
+  let gets = 0;
+  fake = (_url, init) =>
+    init.method === "PUT" ? [409, {}] : ++gets === 1 ? [404, {}] : [200, { id: "o3", webUrl }];
+  const race = await post("uploadTicket", { id: await newTicket(), provider });
+  assert.equal(race.body.alreadyExisted, true);
 
   fake = () => [401, {}];
-  const second = await post("uploadTicket", { id: await newTicket(), provider: "box" });
-  assert.match(second.body.error, /Vuelve a conectarlo/);
-  assert.equal((await post("getCloudSettings", {})).body.boxConnected, false);
+  const revoked = await post("uploadTicket", { id: await newTicket(), provider });
+  assert.match(revoked.body.error, /Vuelve a conectarlo/);
+  assert.equal((await post("getCloudSettings", {})).body.microsoftOneDriveConnected, false);
+});
+
+test("Box ya no existe", async () => {
+  assert.equal((await post("setCloudProvider", { provider: "box" })).status, 400);
+  const start = await realFetch(`${base}/oauth/box/start`, { headers: { cookie } });
+  assert.equal(start.status, 404);
 });
 
 test("frena la fuerza bruta sin echar a quien ya entró", async () => {
