@@ -717,6 +717,7 @@ function CloudSettingsPanel({
   onDismissImportMessage,
   passwordProtected,
   driveReadsAll,
+  dropboxReads,
   folders,
   saving,
   savingFolder,
@@ -755,6 +756,7 @@ function CloudSettingsPanel({
   onDismissImportMessage: () => void;
   passwordProtected: boolean;
   driveReadsAll: boolean;
+  dropboxReads: boolean;
   folders: CloudFolders;
   saving: boolean;
   savingFolder: FolderProvider | null;
@@ -1067,6 +1069,48 @@ function CloudSettingsPanel({
                   >
                     {importMessage.message}
                   </AlertBanner>
+                )}
+                {option.id === "dropbox" && option.connected && !dropboxReads && (
+                  <div className="mt-3 rounded-2xl bg-[var(--surface-soft)] p-3 text-sm text-[var(--dim)]">
+                    <p>
+                      Para ver la foto y el PDF de los tickets leídos de
+                      Dropbox falta un permiso de lectura:
+                    </p>
+                    <ol className="mt-2 list-decimal space-y-1 pl-5">
+                      <li>
+                        Abre tu aplicación en{" "}
+                        <a
+                          href="https://www.dropbox.com/developers/apps"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-semibold text-white underline"
+                        >
+                          la consola de Dropbox
+                        </a>
+                        .
+                      </li>
+                      <li>
+                        En «Permissions», marca{" "}
+                        <span className="font-mono text-white">
+                          files.content.read
+                        </span>{" "}
+                        y pulsa «Submit».
+                      </li>
+                      <li>Vuelve aquí y da el permiso.</li>
+                    </ol>
+                    <a
+                      href={connectUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-3 flex min-h-12 w-full items-center justify-center rounded-full border-2 border-[var(--border)] px-4 text-center font-bold text-white"
+                    >
+                      Dar permiso para ver los PDF
+                      <span className="sr-only">
+                        {" "}
+                        (se abre en una pestaña nueva)
+                      </span>
+                    </a>
+                  </div>
                 )}
                 {option.id === "google_drive" &&
                   option.connected &&
@@ -1620,7 +1664,7 @@ function TicketCard({
             onDismissSuccess={onDismissSuccess}
             onUpload={onUpload}
           />
-          {/* Un ticket leído de Dropbox no tiene copia aquí: se abre allí. */}
+          {/* Sin permiso de lectura en Dropbox no hay PDF que ofrecer aquí. */}
           {ticket.pdfUrl && (
             <a
               href={ticket.pdfUrl}
@@ -4200,6 +4244,7 @@ export function App() {
           onDismissImportMessage={() => setImportMessage(null)}
           passwordProtected={cloudQuery.data?.passwordProtected ?? false}
           driveReadsAll={cloudQuery.data?.googleDriveReadsAll ?? false}
+          dropboxReads={cloudQuery.data?.dropboxReads ?? false}
           folders={cloudFolders}
           saving={setCloudProvider.isPending}
           savingFolder={

@@ -243,7 +243,7 @@ const SETUP: Record<
     url: "https://www.dropbox.com/developers/apps",
     steps: [
       "Crea una aplicación «Scoped access» con acceso «Full Dropbox».",
-      "En los permisos, marca files.metadata.read y files.content.write y envíalos.",
+      "En los permisos, marca files.metadata.read, files.content.read y files.content.write y pulsa «Submit».",
     ],
   },
 };

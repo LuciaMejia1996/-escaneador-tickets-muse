@@ -95,7 +95,8 @@ No sirven los alojamientos sin disco (GitHub Pages, Vercel, Netlify).
 - Al conectar una nube (o con «Leer tickets de la carpeta») aparecen en la app los
   tickets que ya estaban allí: en Drive, los de `TicketEscaneados` y sus
   subcarpetas; en Dropbox, los de la carpeta elegida que tengan nombre
-  de ticket con su fecha. Los de Dropbox se abren allí, sin copia en la app.
+  de ticket con su fecha. La foto y el PDF se traen al abrirlos; en
+  Dropbox hace falta el permiso `files.content.read`.
 - Al desconectar una nube, sus tickets dejan de verse en la app hasta que se
   vuelva a conectar. Los ficheros de la nube no se tocan.
 - Descarga de todos los tickets en un ZIP, sincronización de los locales con
@@ -127,7 +128,7 @@ engranaje de la app. La URI de redirección es la dirección de tu app más:
 | Nube | Dónde se crea | URI de redirección | Permisos |
 |---|---|---|---|
 | Google Drive | [console.cloud.google.com](https://console.cloud.google.com/apis/credentials): activa «Google Drive API» y crea un cliente OAuth de tipo «Aplicación web» | `/oauth/google_drive/callback` | `drive.file` |
-| Dropbox | [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps): «Scoped access», «Full Dropbox» | `/oauth/dropbox/callback` | `files.content.write`, `files.metadata.read` |
+| Dropbox | [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps): «Scoped access», «Full Dropbox» | `/oauth/dropbox/callback` | `files.content.write`, `files.content.read`, `files.metadata.read` |
 
 Google solo admite `http://` para `localhost`; para cualquier otra dirección
 exige HTTPS. Mientras la aplicación de Google esté «en pruebas», la conexión
