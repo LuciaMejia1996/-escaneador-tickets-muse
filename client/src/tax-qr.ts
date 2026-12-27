@@ -313,6 +313,25 @@ export function parseTaxQr(payload: string): TaxQrData | null {
   };
 }
 
+/**
+ * Dirección oficial de cotejo que trae el QR de VeriFactu; "" si no es de la
+ * Agencia Tributaria. Un QR puede llevar a cualquier sitio, así que solo se
+ * enlaza su dominio, por https y en la página de validación.
+ */
+export function officialCheckUrl(qr: string): string {
+  let url: URL;
+  try {
+    url = new URL(qr.trim());
+  } catch {
+    return "";
+  }
+  const official = /(^|\.)agenciatributaria\.(gob\.)?es$/.test(url.hostname);
+  if (!official || url.port || url.username || url.password) return "";
+  if (!/\/ValidarQR(NoVerifactu)?$/i.test(url.pathname)) return "";
+  url.protocol = "https:";
+  return url.protocol === "https:" ? url.href : "";
+}
+
 // --- Búsqueda del QR en las imágenes --------------------------------------
 
 export interface QrPixels {

@@ -1,4 +1,5 @@
 import {
+  type ComponentProps,
   useEffect,
   useId,
   useLayoutEffect,
@@ -42,7 +43,7 @@ import { MobileSendToPc, PcQrCard, pairingCodeFromUrl } from "./photo-transfer";
 import { PhotoPickButton } from "./photo-pick";
 import { StatusBanner, type BannerTone } from "./banner";
 import { useFocusTrap } from "./modal-focus";
-import { findTaxQr, normalizeNif, type TaxQrData } from "./tax-qr";
+import { findTaxQr, normalizeNif, officialCheckUrl, type TaxQrData } from "./tax-qr";
 
 type Ticket = ApiResponse<"listTickets">["tickets"][number];
 type View = "inicio" | "revision" | "guardado" | "enviar";
@@ -250,6 +251,48 @@ const TOOL_BUTTON_CLASS =
 // warnings such as an already-saved ticket — always with its little
 // cross to close it.
 const AlertBanner = StatusBanner;
+
+/**
+ * Campo de fecha u hora. El borde va en la caja y no en el campo: Safari
+ * en iPhone y iPad no respeta el ancho del campo y se salía de su sitio.
+ */
+function DateInput({ className = "", ...props }: ComponentProps<"input">) {
+  return (
+    <div
+      className={`caja-fecha box-border w-full min-w-0 overflow-hidden border border-[var(--border)] bg-[var(--surface)] ${className}`}
+    >
+      <input
+        {...props}
+        className="m-0 block min-h-[calc(2.75rem-2px)] w-full max-w-full min-w-0 border-0 bg-transparent p-0 text-base [color-scheme:dark]"
+      />
+    </div>
+  );
+}
+
+/** Abre el cotejo de la Agencia Tributaria con los datos del QR del ticket. */
+function OfficialCheck({
+  qr,
+  name,
+  className,
+}: {
+  qr: string;
+  name?: string;
+  className: string;
+}) {
+  const url = officialCheckUrl(qr);
+  if (!url) return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Comprobar en Hacienda${name ? ` ${name}` : ""} (se abre en otra pestaña)`}
+      className={className}
+    >
+      Comprobar en Hacienda ↗
+    </a>
+  );
+}
 
 // Where an upload to each destination lands, in words for the menu:
 // Drive keeps its preset TicketEscaneados; Dropbox
@@ -1675,6 +1718,11 @@ function TicketCard({
               <Icon d={ICONS.download} size={18} /> Descargar
             </a>
           )}
+          <OfficialCheck
+            qr={ticket.qrContenido}
+            name={ticket.filename}
+            className="flex min-h-12 w-full min-w-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-3 py-2 text-center leading-snug font-semibold"
+          />
           {/* «Ver PDF» y «Eliminar» en una sola línea cada uno, con la
               misma altura y el mismo ancho (basis-0 + flex-1) y el
               texto sin partir: sin nowrap, «Ver PDF» se partía en dos
@@ -3545,12 +3593,12 @@ export function App() {
                           >
                             Fecha
                           </label>
-                          <input
+                          <DateInput
                             id="buscar-fecha"
                             type="date"
                             value={searchDate}
                             onChange={(e) => handleSearchDate(e.target.value)}
-                            className="box-border min-h-12 w-full max-w-full min-w-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-base [color-scheme:dark]"
+                            className="rounded-full px-4"
                           />
                         </div>
                         <fieldset className="min-w-0">
@@ -3565,14 +3613,14 @@ export function App() {
                               >
                                 Desde
                               </label>
-                              <input
+                              <DateInput
                                 id="buscar-desde"
                                 type="date"
                                 value={dateFrom}
                                 onChange={(e) =>
                                   handleDateFrom(e.target.value)
                                 }
-                                className="box-border min-h-12 w-full max-w-full min-w-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base [color-scheme:dark]"
+                                className="rounded-full px-3"
                               />
                             </div>
                             <div className="min-w-0">
@@ -3582,12 +3630,12 @@ export function App() {
                               >
                                 Hasta
                               </label>
-                              <input
+                              <DateInput
                                 id="buscar-hasta"
                                 type="date"
                                 value={dateTo}
                                 onChange={(e) => handleDateTo(e.target.value)}
-                                className="box-border min-h-12 w-full max-w-full min-w-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base [color-scheme:dark]"
+                                className="rounded-full px-3"
                               />
                             </div>
                           </div>
@@ -3806,6 +3854,13 @@ export function App() {
                     ? "Leyendo datos…"
                     : "Volver a leer datos"}
                 </button>
+                {/* Justo debajo de «Volver a leer datos». */}
+                {taxQr && (
+                  <OfficialCheck
+                    qr={taxQr.contenido}
+                    className={TOOL_BUTTON_CLASS}
+                  />
+                )}
                 <button
                   type="button"
                   aria-disabled={autoPhase || undefined}
@@ -3941,11 +3996,11 @@ export function App() {
                     <option value="albarán" />
                   </datalist>
                 </div>
-                <div className="flex min-w-0 flex-col">
+                <div className="ipad-fila-entera flex min-w-0 flex-col">
                   <label htmlFor="fecha" className="mb-1 font-semibold">
                     Fecha
                   </label>
-                  <input
+                  <DateInput
                     id="fecha"
                     type="date"
                     value={fields.fechaIso}
@@ -3955,7 +4010,7 @@ export function App() {
                         fechaIso: e.target.value,
                       }))
                     }
-                    className="mt-auto box-border w-full max-w-full min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 text-base"
+                    className="mt-auto rounded-2xl px-4"
                   />
                 </div>
                 {/* Hora junto a Fecha, en la misma fila: entra en el
@@ -3964,18 +4019,18 @@ export function App() {
                     editable; vacía si no se detecta, para que the user la
                     rellene y el nombre propuesto se actualice al
                     escribir. */}
-                <div className="flex min-w-0 flex-col">
+                <div className="ipad-fila-entera flex min-w-0 flex-col">
                   <label htmlFor="hora" className="mb-1 font-semibold">
                     Hora
                   </label>
-                  <input
+                  <DateInput
                     id="hora"
                     type="time"
                     value={fields.hora}
                     onChange={(e) =>
                       setFields((f) => ({ ...f, hora: e.target.value }))
                     }
-                    className="mt-auto box-border w-full max-w-full min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 text-base"
+                    className="mt-auto rounded-2xl px-4"
                   />
                   <p className="mt-1 text-sm text-[var(--dim)] sm:hidden">
                     Sale en el nombre tras la fecha, por si hay dos tickets
