@@ -27,6 +27,9 @@ serve({ fetch: app.fetch, hostname: config.host, port: config.port }, () => {
       ? `Lectura de tickets: Claude (${config.anthropicModel}), con Tesseract de reserva`
       : "Lectura de tickets: Tesseract en este servidor",
   );
+  console.log(
+    `Datos en ${config.dataDir}${config.persistent ? " (disco permanente)" : ""}`,
+  );
   if (!config.password) {
     console.log(
       "Sin APP_PASSWORD: solo accesible desde este equipo. Defínela para usarla desde el móvil.",

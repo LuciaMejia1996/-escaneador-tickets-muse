@@ -59,7 +59,8 @@ Sirve cualquier alojamiento que ejecute el `Dockerfile` **con disco persistente*
 
 1. Crea un servicio a partir de este repositorio.
 2. Añade un disco (volumen) montado en `/data`. En Railway y Render la app no
-   arranca sin él, para no perder los tickets en la siguiente actualización.
+   arranca sin él y lo usa siempre, diga lo que diga `DATA_DIR`: ahí se conservan
+   los tickets y las conexiones con las nubes entre despliegues.
 3. Define `APP_PASSWORD` con una contraseña larga y única.
 4. Activa la dirección pública y vuelve a desplegar. En Railway y Render la app
    detecta sola su dirección HTTPS; en otros sitios, o con dominio propio,

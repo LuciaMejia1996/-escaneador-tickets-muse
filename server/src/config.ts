@@ -1,5 +1,5 @@
 // Configuración por variables de entorno (ver .env.example).
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const env = (name: string) => process.env[name]?.trim() || "";
@@ -17,7 +17,39 @@ const publicUrl = (
   (railwayDomain && `https://${railwayDomain}`) ||
   env("RENDER_EXTERNAL_URL")
 ).replace(/\/+$/, "");
-const dataDir = resolve(env("DATA_DIR") || "data");
+
+// Carpetas con un disco montado (en Linux; en otros sistemas, ninguna).
+function mountedDirs(): Set<string> {
+  try {
+    const lines = readFileSync("/proc/self/mountinfo", "utf8").split("\n");
+    const dirs = lines.map((line) => line.split(" ")[4] ?? "");
+    return new Set(dirs.filter((dir) => dir && dir !== "/"));
+  } catch {
+    return new Set();
+  }
+}
+
+// En Railway y Render todo lo que no esté en el disco se borra en cada
+// despliegue. Allí se usa siempre el disco, aunque DATA_DIR diga otra cosa.
+const hosted = Boolean(
+  env("RAILWAY_ENVIRONMENT_NAME") ||
+    env("RAILWAY_PUBLIC_DOMAIN") ||
+    env("RENDER"),
+);
+const mounted = mountedDirs();
+const disk = [env("RAILWAY_VOLUME_MOUNT_PATH"), env("DATA_DIR"), "/data"]
+  .filter(Boolean)
+  .map((dir) => resolve(dir))
+  .find((dir) => mounted.has(dir));
+if (hosted && !disk) {
+  // Aquí y no en configError(): la base de datos se abre al importar.
+  console.error(
+    "Falta el disco: añade un volumen montado en /data. Sin él, los tickets y las conexiones se borrarían en cada despliegue.",
+  );
+  process.exit(1);
+}
+const dataDir =
+  hosted && disk ? disk : resolve(env("DATA_DIR") || "data");
 
 export const config = {
   password,
@@ -25,6 +57,7 @@ export const config = {
   port: Number(env("PORT")) || 3000,
   publicUrl,
   dataDir,
+  persistent: Boolean(disk),
   anthropicApiKey: env("ANTHROPIC_API_KEY"),
   anthropicModel: env("ANTHROPIC_MODEL") || "claude-opus-5-6",
   oauth: {
