@@ -1,7 +1,7 @@
 // Actions for the ticket scanner.
 //
 // Flow: the client photographs a ticket, enhances it scanner-style on a
-// canvas, sends the enhanced JPEG to `analyzeTicket` (vision inference
+// canvas, sends the enhanced JPEG to `analyzeTicket` (reader.ts
 // extracts empresa / tipo / número / fecha / hora / total), proposes a
 // filename like `empresa-tipo-numero-DD-MM-YYYY-HH-MM.pdf` (the time
 // tells two tickets from the same day apart), and only when the user confirms
@@ -16,25 +16,27 @@
 //
 // Cloud upload is separate and manual: only when the user presses
 // «Subir a la nube» on a saved ticket and picks a destination in the
-// menu it deploys (Google Drive, Dropbox, Box, or Microsoft OneDrive)
-// does it run; that per-ticket choice never changes the gear
-// configuration (chosen destination and Dropbox/Box folders). The
-// client passes the PDF bytes (actions cannot read blobs back) and a privileged host handler
-// (server/src/privileged.ts) uses that connector to file it: Drive
-// keeps its configured TicketEscaneados/<current year>/, while
-// Dropbox and Box have no preset folder — the PDF goes to the
-// destination folder the user wrote for that cloud in the gear menu
-// (empty = its root, created if missing, no year subfolder imposed).
-// Folders are created if they do not exist and a file already there
-// is never duplicated. The result state/link is stored on the ticket
-// row. Nothing uploads on save. Dropbox/Box report their real
-// connection state and, while disconnected, an honest red «sin
-// conectar» error; OneDrive has no Muse connector yet and no preset
-// folder.
+// menu it deploys does it run; that per-ticket choice never changes the
+// gear configuration. cloud.ts files the PDF: Drive keeps its configured
+// TicketEscaneados/<current year>/, while Dropbox and Box use the
+// destination folder the user wrote in the gear menu (empty = its root).
+// The result state/link is stored on the ticket row.
 
-import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { privileged } from "@space/privileged";
 import { desc, eq } from "drizzle-orm";
+import { z } from "zod";
+import { defineAction } from "./action";
+import { blobs } from "./blobs";
+import {
+  PROVIDERS,
+  disconnect,
+  isConnected,
+  uploadPdf,
+  type Provider,
+} from "./cloud";
+import { config } from "./config";
+import { db } from "./db";
+import { LIMITS } from "./limits";
+import { readTicket } from "./reader";
 import * as schema from "./schema";
 
 const MAX_IMAGE_BASE64 = 9_000_000; // ~6.7 MB of JPEG
@@ -91,17 +93,7 @@ type CloudProvider = z.infer<typeof cloudProviderShape>;
 
 type TicketRow = typeof schema.tickets.$inferSelect;
 
-// A missing blob must not take the whole list down with it: the row
-// still shows (with no image/PDF link) instead of failing every ticket.
-async function blobUrl(ctx: Ctx, key: string): Promise<string> {
-  try {
-    return await ctx.blobs.getUrl(key);
-  } catch {
-    return "";
-  }
-}
-
-async function mapTicket(ctx: Ctx, row: TicketRow) {
+function mapTicket(row: TicketRow) {
   return {
     id: row.id,
     filename: row.filename,
@@ -113,8 +105,8 @@ async function mapTicket(ctx: Ctx, row: TicketRow) {
     total: row.total,
     nif: row.nif,
     qrContenido: row.qrContenido,
-    pdfUrl: await blobUrl(ctx, row.pdfBlobKey),
-    imageUrl: await blobUrl(ctx, row.imageBlobKey),
+    pdfUrl: blobs.url(row.pdfBlobKey),
+    imageUrl: blobs.url(row.imageBlobKey),
     createdAt: row.createdAt.toISOString(),
     driveStatus: row.driveStatus,
     driveUrl: row.driveUrl,
@@ -139,22 +131,13 @@ async function mapTicket(ctx: Ctx, row: TicketRow) {
   };
 }
 
-function decodeBase64(value: string): Uint8Array {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
 function normalizeNumero(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
 // A «subiendo» older than this with no result counts as stuck, so the user
-// can retry; the Drive-side name check prevents a duplicate file.
-const DRIVE_UPLOAD_STALE_MS = 10 * 60 * 1000;
+// can retry; the name check in the cloud prevents a duplicate file.
+const UPLOAD_STALE_MS = 10 * 60 * 1000;
 
 function currentYearMadrid(): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -187,162 +170,33 @@ function cleanFilename(value: string): string {
   return withExt.slice(0, 180);
 }
 
-// Shared Dropbox/Box upload: same state machine as Drive (subido →
-// link, subiendo fresh → wait, otherwise mark subiendo, run the
-// privileged connector handler, store the honest result). While the
-// connector is disconnected the handler returns the «sin conectar»
-// error and nothing is uploaded or lost.
-async function uploadToDropboxOrBox(
-  ctx: Ctx,
-  provider: "dropbox" | "box",
-  id: number,
-  pdfBase64: string,
-) {
-  const name = provider === "dropbox" ? "Dropbox" : "Box";
-  const db = ctx.db<typeof schema>();
-  const [row] = await db
-    .select()
-    .from(schema.tickets)
-    .where(eq(schema.tickets.id, id));
-  if (!row) {
-    return {
-      ok: false,
-      status: "error",
-      alreadyExisted: false,
-      error: "Ese ticket ya no existe.",
-      ticket: null,
-    };
-  }
-  const status = provider === "dropbox" ? row.dropboxStatus : row.boxStatus;
-  const startedAt =
-    (provider === "dropbox" ? row.dropboxStartedAt : row.boxStartedAt)
-      ?.getTime() ?? 0;
-  if (status === "subido") {
-    return {
-      ok: true,
-      status: "subido",
-      alreadyExisted: true,
-      error: null,
-      ticket: await mapTicket(ctx, row),
-    };
-  }
-  if (status === "subiendo" && Date.now() - startedAt < DRIVE_UPLOAD_STALE_MS) {
-    return {
-      ok: true,
-      status: "subiendo",
-      alreadyExisted: false,
-      error: null,
-      ticket: await mapTicket(ctx, row),
-    };
-  }
+const COLUMN_PREFIX = {
+  google_drive: "drive",
+  dropbox: "dropbox",
+  box: "box",
+} as const satisfies Record<Provider, string>;
 
-  await db
-    .update(schema.tickets)
-    .set(
-      provider === "dropbox"
-        ? {
-            dropboxStatus: "subiendo",
-            dropboxError: null,
-            dropboxStartedAt: new Date(),
-          }
-        : { boxStatus: "subiendo", boxError: null, boxStartedAt: new Date() },
-    )
-    .where(eq(schema.tickets.id, id));
-  ctx.invalidateQueries();
+// Only a real link on that cloud's own host is stored.
+const FILE_URL: Record<Provider, RegExp> = {
+  google_drive: /^https:\/\/(drive|docs)\.google\.com\//,
+  dropbox: /^https:\/\/(www\.)?dropbox\.com\//,
+  box: /^https:\/\/app\.box\.com\//,
+};
 
-  let result: {
-    ok: boolean;
-    alreadyExisted: boolean;
-    fileId: string | null;
-    url: string | null;
-    folder: string;
-    error: string | null;
-  };
-  try {
-    // No preset folder for Dropbox/Box: the user's own destination folder
-    // from the gear menu ('' = that cloud's root).
-    const [settings] = await db.select().from(schema.cloudSettings);
-    const folder = normalizeFolder(
-      provider === "dropbox"
-        ? (settings?.dropboxFolder ?? "")
-        : (settings?.boxFolder ?? ""),
-    );
-    const args = { filename: row.filename, folder, pdfBase64 };
-    result =
-      provider === "dropbox"
-        ? await ctx.executePrivileged(
-            privileged.uploadTicketPdfToDropbox,
-            args,
-          )
-        : await ctx.executePrivileged(privileged.uploadTicketPdfToBox, args);
-  } catch {
-    result = {
-      ok: false,
-      alreadyExisted: false,
-      fileId: null,
-      url: null,
-      folder: "",
-      error: `No se ha podido subir a ${name}. Inténtalo otra vez en un momento.`,
-    };
+async function destinationFolder(provider: Provider): Promise<string> {
+  if (provider === "google_drive") {
+    return `TicketEscaneados/${currentYearMadrid()}`;
   }
-
-  // Only a real link on that cloud's own host is stored.
-  const urlPattern =
-    provider === "dropbox"
-      ? /^https:\/\/(www\.)?dropbox\.com\//
-      : /^https:\/\/app\.box\.com\//;
-  const url = result.url && urlPattern.test(result.url) ? result.url : null;
-  const successSet =
-    provider === "dropbox"
-      ? {
-          dropboxStatus: "subido",
-          dropboxFileId: result.fileId,
-          dropboxUrl: url,
-          dropboxFolder: result.folder || null,
-          dropboxError: null,
-          dropboxUploadedAt: new Date(),
-        }
-      : {
-          boxStatus: "subido",
-          boxFileId: result.fileId,
-          boxUrl: url,
-          boxFolder: result.folder || null,
-          boxError: null,
-          boxUploadedAt: new Date(),
-        };
-  const errorSet =
-    provider === "dropbox"
-      ? {
-          dropboxStatus: "error",
-          dropboxError:
-            result.error ??
-            `No se ha podido subir a ${name}. Inténtalo otra vez.`,
-        }
-      : {
-          boxStatus: "error",
-          boxError:
-            result.error ??
-            `No se ha podido subir a ${name}. Inténtalo otra vez.`,
-        };
-  const [updated] = await db
-    .update(schema.tickets)
-    .set(result.ok ? successSet : errorSet)
-    .where(eq(schema.tickets.id, id))
-    .returning();
-  ctx.invalidateQueries();
-  return {
-    ok: result.ok,
-    status: result.ok ? "subido" : "error",
-    alreadyExisted: result.alreadyExisted,
-    error: result.ok ? null : result.error,
-    ticket: updated ? await mapTicket(ctx, updated) : null,
-  };
+  const [settings] = await db.select().from(schema.cloudSettings);
+  return normalizeFolder(
+    (provider === "dropbox" ? settings?.dropboxFolder : settings?.boxFolder) ??
+      "",
+  );
 }
-
 
 // --- «Enviar foto al PC» pairing ---------------------------------
 // The PC creates a pairing and shows its code as a QR; the phone (same
-// Muse account, this same app) scans it or types the code and uploads
+// session, this same app) scans it or types the code and uploads
 // one photo; the PC polls, claims the photo and acknowledges, which
 // deletes the blob and the row. Codes are random, live a few minutes,
 // accept exactly one upload, and only their hashes are stored. The
@@ -382,36 +236,32 @@ function normalizePairingCode(value: string): string {
 
 type PhotoTransferRow = typeof schema.photoTransfers.$inferSelect;
 
-async function deletePhotoTransfer(ctx: Ctx, row: PhotoTransferRow) {
-  const db = ctx.db<typeof schema>();
+async function deletePhotoTransfer(row: PhotoTransferRow) {
   await db
     .delete(schema.photoTransfers)
     .where(eq(schema.photoTransfers.id, row.id));
   if (row.imageBlobKey) {
-    await ctx.blobs.delete(row.imageBlobKey).catch(() => undefined);
+    await blobs.delete(row.imageBlobKey).catch(() => undefined);
   }
 }
 
 // Expired pairings (and their photos) never linger: every pairing action
 // sweeps them first. A received photo keeps its claim grace window.
-async function sweepExpiredPhotoTransfers(ctx: Ctx) {
-  const db = ctx.db<typeof schema>();
+async function sweepExpiredPhotoTransfers() {
   const rows = await db.select().from(schema.photoTransfers);
   const now = Date.now();
   for (const row of rows) {
     const deadline =
       row.expiresAt.getTime() +
       (row.status === "esperando" ? 0 : PHOTO_CLAIM_GRACE_MS);
-    if (now > deadline) await deletePhotoTransfer(ctx, row);
+    if (now > deadline) await deletePhotoTransfer(row);
   }
 }
 
 async function findPhotoTransferForPc(
-  ctx: Ctx,
   id: string,
   pcSecret: string,
 ): Promise<PhotoTransferRow | null> {
-  const db = ctx.db<typeof schema>();
   const [row] = await db
     .select()
     .from(schema.photoTransfers)
@@ -440,74 +290,14 @@ export const Actions = {
       hora: z.string().nullable(),
       total: z.string().nullable(),
     }),
-    async handler(ctx, args) {
+    async handler(args) {
       const mimeType =
         args.mimeType === "image/png" ? "image/png" : "image/jpeg";
-      const extraction = z.object({
-        empresa: z
-          .string()
-          .nullable()
-          .describe(
-            "Nombre de la empresa o comercio emisor tal como aparece impreso, sin dirección ni CIF",
-          ),
-        nif: z
-          .string()
-          .nullable()
-          .describe(
-            "NIF o CIF del emisor tal como aparece impreso, por ejemplo B87654321: una letra y 8 dígitos, u 8 dígitos y una letra; sin espacios",
-          ),
-        tipo: z
-          .string()
-          .nullable()
-          .describe(
-            "Tipo de documento en minúsculas: factura, factura simplificada, ticket, recibo o albarán",
-          ),
-        numero: z
-          .string()
-          .nullable()
-          .describe(
-            "Número de factura o ticket exacto, sin espacios, conservando guiones y letras",
-          ),
-        fecha: z
-          .string()
-          .nullable()
-          .describe("Fecha del documento en formato DD-MM-YYYY"),
-        hora: z
-          .string()
-          .nullable()
-          .describe(
-            "Hora del documento en formato HH:MM de 24 horas, tal como aparece impresa junto a la fecha",
-          ),
-        total: z
-          .string()
-          .nullable()
-          .describe("Importe total con su moneda, por ejemplo 7,18 €"),
-      });
       try {
-        const result = await ctx.inference.complete(
-          "Lee este ticket o factura en español y extrae sus datos. " +
-            "La empresa es el comercio emisor del encabezado. " +
-            "El NIF es el NIF/CIF del emisor impreso en el ticket (suele ir junto a la empresa o la dirección, a veces tras «NIF» o «CIF»): una letra y 8 dígitos, u 8 dígitos y una letra. No lo confundas con el número de factura ni con el teléfono. " +
-            "Si el documento dice «factura simplificada», el tipo es factura simplificada; " +
-            "si solo es un ticket de compra sin mención a factura, el tipo es ticket. " +
-            "El número es el número de factura/ticket impreso (no el CIF, no el teléfono, no el código de barras). " +
-            "La hora es la hora impresa junto a la fecha, en formato HH:MM de 24 horas. " +
-            "Si un dato no se ve con claridad, devuelve null en ese campo. No inventes ningún dato.",
-          {
-            schema: extraction,
-            images: [
-              {
-                dataBase64: args.imageBase64,
-                mimeType,
-                filename: "ticket.jpg",
-                caption: "Foto de un ticket mejorada tipo escáner",
-              },
-            ],
-            timeout_secs: 90,
-          },
-        );
+        const result = await readTicket(args.imageBase64, mimeType);
         return { ok: true, error: null, ...result };
-      } catch {
+      } catch (error) {
+        console.error("No se ha podido leer el ticket:", error);
         return {
           ok: false,
           error:
@@ -529,14 +319,12 @@ export const Actions = {
       "Lista los tickets guardados, del más reciente al más antiguo, con enlaces al PDF y a la imagen escaneada.",
     request: z.object({}),
     response: z.object({ tickets: z.array(ticketShape) }),
-    async handler(ctx) {
-      const db = ctx.db<typeof schema>();
+    async handler() {
       const rows = await db
         .select()
         .from(schema.tickets)
         .orderBy(desc(schema.tickets.id));
-      const tickets = await Promise.all(rows.map((row) => mapTicket(ctx, row)));
-      return { tickets };
+      return { tickets: rows.map(mapTicket) };
     },
   }),
 
@@ -544,10 +332,10 @@ export const Actions = {
     description:
       "Guarda un ticket ya confirmado por the user: el PDF, la imagen escaneada y sus datos, incluido el NIF y el contenido del QR tributario si se leyó al escanear. Si el número o el nombre ya existen y no se fuerza, no guarda y avisa del duplicado.",
     request: z.object({
-      filename: z.string().trim().min(1).max(200),
-      empresa: z.string().trim().max(120),
-      tipo: z.string().trim().max(60),
-      numero: z.string().trim().max(80),
+      filename: z.string().trim().min(1).max(LIMITS.filename),
+      empresa: z.string().trim().max(LIMITS.empresa),
+      tipo: z.string().trim().max(LIMITS.tipo),
+      numero: z.string().trim().max(LIMITS.numero),
       fecha: z
         .string()
         .trim()
@@ -559,10 +347,10 @@ export const Actions = {
         .max(5)
         .regex(/^(([01]\d|2[0-3]):[0-5]\d)?$/, "Hora no válida")
         .default(""),
-      total: z.string().trim().max(40).nullable(),
+      total: z.string().trim().max(LIMITS.total).nullable(),
       // Datos del QR tributario leído al escanear (opcionales: un
       // ticket sin QR legible se guarda igual, con ambos vacíos).
-      nif: z.string().trim().max(20).default(""),
+      nif: z.string().trim().max(LIMITS.nif).default(""),
       qrContenido: z.string().trim().max(2000).default(""),
       pdfBase64: z.string().min(1).max(MAX_PDF_BASE64),
       imageBase64: z.string().min(1).max(MAX_IMAGE_BASE64),
@@ -573,8 +361,7 @@ export const Actions = {
       duplicateFilename: z.string().nullable(),
       ticket: ticketShape.nullable(),
     }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+    async handler(args) {
       const filename = cleanFilename(args.filename);
 
       if (!args.force) {
@@ -598,16 +385,8 @@ export const Actions = {
       const stamp = crypto.randomUUID();
       const pdfBlobKey = `tickets/${stamp}.pdf`;
       const imageBlobKey = `tickets/${stamp}.jpg`;
-      await ctx.blobs.put(
-        pdfBlobKey,
-        decodeBase64(args.pdfBase64),
-        { contentType: "application/pdf" },
-      );
-      await ctx.blobs.put(
-        imageBlobKey,
-        decodeBase64(args.imageBase64),
-        { contentType: "image/jpeg" },
-      );
+      await blobs.put(pdfBlobKey, Buffer.from(args.pdfBase64, "base64"));
+      await blobs.put(imageBlobKey, Buffer.from(args.imageBase64, "base64"));
 
       const [inserted] = await db
         .insert(schema.tickets)
@@ -628,21 +407,20 @@ export const Actions = {
       if (!inserted) {
         throw new Error("No se ha podido guardar el ticket.");
       }
-      ctx.invalidateQueries();
       return {
         ok: true,
         duplicateFilename: null,
-        ticket: await mapTicket(ctx, inserted),
+        ticket: mapTicket(inserted),
       };
     },
   }),
 
-  uploadTicketToDrive: defineAction({
+  uploadTicket: defineAction({
     description:
-      "Sube el PDF de un ticket guardado a Google Drive, a TicketEscaneados/<año actual>, creando las carpetas si no existen y sin duplicar si ya está; solo se ejecuta cuando the user elige Google Drive en el menú «Subir a la nube».",
+      "Sube el PDF de un ticket guardado a la nube elegida en el menú «Subir a la nube», creando la carpeta si no existe y sin duplicar si ya está; si esa nube no está conectada, avisa sin perder el ticket.",
     request: z.object({
       id: z.number().int().positive(),
-      pdfBase64: z.string().min(1).max(MAX_PDF_BASE64),
+      provider: z.enum(PROVIDERS),
     }),
     response: z.object({
       ok: z.boolean(),
@@ -651,13 +429,11 @@ export const Actions = {
       error: z.string().nullable(),
       ticket: ticketShape.nullable(),
     }),
-    privileged: [privileged.uploadTicketPdfToDrive],
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+    async handler({ id, provider }) {
       const [row] = await db
         .select()
         .from(schema.tickets)
-        .where(eq(schema.tickets.id, args.id));
+        .where(eq(schema.tickets.id, id));
       if (!row) {
         return {
           ok: false,
@@ -667,102 +443,75 @@ export const Actions = {
           ticket: null,
         };
       }
-      if (row.driveStatus === "subido") {
+      const prefix = COLUMN_PREFIX[provider];
+      const status = row[`${prefix}Status`];
+      const startedAt = row[`${prefix}StartedAt`]?.getTime() ?? 0;
+      const inFlight =
+        status === "subiendo" && Date.now() - startedAt < UPLOAD_STALE_MS;
+      if (status === "subido" || inFlight) {
         return {
           ok: true,
-          status: "subido",
-          alreadyExisted: true,
+          status,
+          alreadyExisted: status === "subido",
           error: null,
-          ticket: await mapTicket(ctx, row),
-        };
-      }
-      const startedAt = row.driveStartedAt?.getTime() ?? 0;
-      if (
-        row.driveStatus === "subiendo" &&
-        Date.now() - startedAt < DRIVE_UPLOAD_STALE_MS
-      ) {
-        return {
-          ok: true,
-          status: "subiendo",
-          alreadyExisted: false,
-          error: null,
-          ticket: await mapTicket(ctx, row),
+          ticket: mapTicket(row),
         };
       }
 
       await db
         .update(schema.tickets)
         .set({
-          driveStatus: "subiendo",
-          driveError: null,
-          driveStartedAt: new Date(),
+          [`${prefix}Status`]: "subiendo",
+          [`${prefix}Error`]: null,
+          [`${prefix}StartedAt`]: new Date(),
         })
-        .where(eq(schema.tickets.id, args.id));
-      ctx.invalidateQueries();
+        .where(eq(schema.tickets.id, id));
 
-      let result: Awaited<
-        ReturnType<
-          typeof ctx.executePrivileged<
-            typeof privileged.uploadTicketPdfToDrive
-          >
-        >
-      >;
-      try {
-        result = await ctx.executePrivileged(
-          privileged.uploadTicketPdfToDrive,
-          {
-            filename: row.filename,
-            year: currentYearMadrid(),
-            pdfBase64: args.pdfBase64,
-          },
-        );
-      } catch {
-        result = {
-          ok: false,
-          alreadyExisted: false,
-          driveFileId: null,
-          driveUrl: null,
-          folder: "",
-          error:
-            "No se ha podido subir a Drive. Inténtalo otra vez en un momento.",
-        };
-      }
+      const pdf = await blobs.read(row.pdfBlobKey).catch(() => null);
+      const result = pdf
+        ? await uploadPdf(
+            provider,
+            await destinationFolder(provider),
+            row.filename,
+            pdf,
+          )
+        : {
+            ok: false,
+            alreadyExisted: false,
+            fileId: null,
+            url: null,
+            folder: "",
+            error: "El PDF del ticket no se ha podido leer para subirlo.",
+          };
 
-      // Only a real Drive link is stored; anything else is dropped rather
-      // than shown as if it were the file's address.
-      const driveUrl =
-        result.driveUrl &&
-        /^https:\/\/(drive|docs)\.google\.com\//.test(result.driveUrl)
-          ? result.driveUrl
-          : null;
       const [updated] = await db
         .update(schema.tickets)
         .set(
           result.ok
             ? {
-                driveStatus: "subido",
-                driveFileId: result.driveFileId,
-                driveUrl,
-                driveFolder: result.folder || null,
-                driveError: null,
-                driveUploadedAt: new Date(),
+                [`${prefix}Status`]: "subido",
+                [`${prefix}FileId`]: result.fileId,
+                [`${prefix}Url`]:
+                  result.url && FILE_URL[provider].test(result.url)
+                    ? result.url
+                    : null,
+                [`${prefix}Folder`]: result.folder || null,
+                [`${prefix}Error`]: null,
+                [`${prefix}UploadedAt`]: new Date(),
               }
             : {
-                driveStatus: "error",
-                driveError:
-                  result.error ??
-                  "No se ha podido subir a Drive. Inténtalo otra vez.",
+                [`${prefix}Status`]: "error",
+                [`${prefix}Error`]: result.error,
               },
         )
-        .where(eq(schema.tickets.id, args.id))
+        .where(eq(schema.tickets.id, id))
         .returning();
-      ctx.invalidateQueries();
       return {
         ok: result.ok,
         status: result.ok ? "subido" : "error",
         alreadyExisted: result.alreadyExisted,
-        error: result.ok ? null : result.error,
-        ticket: updated ? await mapTicket(ctx, updated) : null,
+        error: result.error,
+        ticket: updated ? mapTicket(updated) : null,
       };
     },
   }),
@@ -779,48 +528,34 @@ export const Actions = {
       boxConnected: z.boolean(),
       dropboxFolder: z.string(),
       boxFolder: z.string(),
+      passwordProtected: z.boolean(),
     }),
-    privileged: [privileged.getCloudConnectionStatus],
-    async handler(ctx) {
-      const db = ctx.db<typeof schema>();
+    async handler() {
       const [row] = await db.select().from(schema.cloudSettings);
-      // Real connection state from each connector's own status check;
-      // if that check itself fails, nothing is claimed as connected.
-      // Muse has no OneDrive connector, so it always reports false.
-      let status = {
-        googleDriveConnected: false,
-        dropboxConnected: false,
-        boxConnected: false,
-      };
-      try {
-        status = await ctx.executePrivileged(
-          privileged.getCloudConnectionStatus,
-          {},
-        );
-      } catch {
-        // Keep the honest all-disconnected fallback above.
-      }
+      const [googleDrive, dropbox, box] = await Promise.all(
+        PROVIDERS.map(isConnected),
+      );
       return {
         provider: (row?.provider ?? "google_drive") as CloudProvider,
-        googleDriveConnected: status.googleDriveConnected,
+        googleDriveConnected: googleDrive ?? false,
         microsoftOneDriveConnected: false,
-        dropboxConnected: status.dropboxConnected,
-        boxConnected: status.boxConnected,
+        dropboxConnected: dropbox ?? false,
+        boxConnected: box ?? false,
         dropboxFolder: row?.dropboxFolder ?? "",
         boxFolder: row?.boxFolder ?? "",
+        passwordProtected: Boolean(config.password),
       };
     },
   }),
 
   setCloudProvider: defineAction({
     description:
-      "Guarda qué nube se usará para subir los tickets: Google Drive, Dropbox o Box. Microsoft OneDrive está anulado y no se puede elegir hasta que Muse tenga su conector.",
+      "Guarda qué nube se usará para subir los tickets: Google Drive, Dropbox o Box. Microsoft OneDrive está anulado y no se puede elegir.",
     request: z.object({ provider: cloudProviderShape }),
     response: z.object({ ok: z.boolean(), provider: cloudProviderShape }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+    async handler(args) {
       // OneDrive anulado (the user's request): visible in the app but
-      // impossible to choose until the connector exists, so the
+      // impossible to choose until its connection is implemented, so the
       // choice is refused here too and the previous one stands.
       if (args.provider === "microsoft_onedrive") {
         const [row] = await db.select().from(schema.cloudSettings);
@@ -836,7 +571,6 @@ export const Actions = {
           target: schema.cloudSettings.id,
           set: { provider: args.provider },
         });
-      ctx.invalidateQueries();
       return { ok: true, provider: args.provider };
     },
   }),
@@ -853,8 +587,7 @@ export const Actions = {
       provider: z.enum(["dropbox", "box"]),
       folder: z.string(),
     }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+    async handler(args) {
       const folder = normalizeFolder(args.folder);
       const set =
         args.provider === "dropbox"
@@ -864,102 +597,18 @@ export const Actions = {
         .insert(schema.cloudSettings)
         .values({ id: 1, ...set })
         .onConflictDoUpdate({ target: schema.cloudSettings.id, set });
-      ctx.invalidateQueries();
       return { ok: true, provider: args.provider, folder };
     },
   }),
 
-  uploadTicketToOneDrive: defineAction({
+  disconnectCloud: defineAction({
     description:
-      "Intenta subir el PDF de un ticket guardado a Microsoft OneDrive (sin carpeta prefijada); como Muse aún no tiene conector de OneDrive, avisa de que no está conectado sin perder el ticket ni tocar las demás nubes.",
-    request: z.object({ id: z.number().int().positive() }),
-    response: z.object({
-      ok: z.boolean(),
-      status: z.string(),
-      error: z.string().nullable(),
-      ticket: ticketShape.nullable(),
-    }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const [row] = await db
-        .select()
-        .from(schema.tickets)
-        .where(eq(schema.tickets.id, args.id));
-      if (!row) {
-        return {
-          ok: false,
-          status: "error",
-          error: "Ese ticket ya no existe.",
-          ticket: null,
-        };
-      }
-      if (row.onedriveStatus === "subido") {
-        return {
-          ok: true,
-          status: "subido",
-          error: null,
-          ticket: await mapTicket(ctx, row),
-        };
-      }
-      // No OneDrive connector exists in Muse (only Outlook mail,
-      // calendar and contacts), so no upload can happen. Say so plainly
-      // and record it on the ticket; the ticket stays saved in the app
-      // and its Drive state is untouched, so switching back to Google
-      // Drive works exactly as before.
-      const error =
-        "Microsoft OneDrive no está conectado: Muse todavía no tiene conector de OneDrive, así que no se ha subido nada. Tu ticket sigue guardado en la app; elige Google Drive en el engranaje para subirlo ahora.";
-      const [updated] = await db
-        .update(schema.tickets)
-        .set({ onedriveStatus: "error", onedriveError: error })
-        .where(eq(schema.tickets.id, args.id))
-        .returning();
-      ctx.invalidateQueries();
-      return {
-        ok: false,
-        status: "error",
-        error,
-        ticket: updated ? await mapTicket(ctx, updated) : null,
-      };
-    },
-  }),
-
-  uploadTicketToDropbox: defineAction({
-    description:
-      "Sube el PDF de un ticket guardado a Dropbox, a la carpeta de destino que the user haya elegido en el engranaje (vacía = raíz, creándola si no existe y sin duplicar si ya está); si Dropbox no está conectado, avisa en rojo sin perder el ticket. Solo se ejecuta cuando the user elige Dropbox en el menú «Subir a la nube».",
-    request: z.object({
-      id: z.number().int().positive(),
-      pdfBase64: z.string().min(1).max(MAX_PDF_BASE64),
-    }),
-    response: z.object({
-      ok: z.boolean(),
-      status: z.string(),
-      alreadyExisted: z.boolean(),
-      error: z.string().nullable(),
-      ticket: ticketShape.nullable(),
-    }),
-    privileged: [privileged.uploadTicketPdfToDropbox],
-    async handler(ctx, args) {
-      return uploadToDropboxOrBox(ctx, "dropbox", args.id, args.pdfBase64);
-    },
-  }),
-
-  uploadTicketToBox: defineAction({
-    description:
-      "Sube el PDF de un ticket guardado a Box, a la carpeta de destino que the user haya elegido en el engranaje (vacía = raíz, creándola si no existe y sin duplicar si ya está); si Box no está conectado, avisa en rojo sin perder el ticket. Solo se ejecuta cuando the user elige Box en el menú «Subir a la nube».",
-    request: z.object({
-      id: z.number().int().positive(),
-      pdfBase64: z.string().min(1).max(MAX_PDF_BASE64),
-    }),
-    response: z.object({
-      ok: z.boolean(),
-      status: z.string(),
-      alreadyExisted: z.boolean(),
-      error: z.string().nullable(),
-      ticket: ticketShape.nullable(),
-    }),
-    privileged: [privileged.uploadTicketPdfToBox],
-    async handler(ctx, args) {
-      return uploadToDropboxOrBox(ctx, "box", args.id, args.pdfBase64);
+      "Olvida la conexión con una nube; los tickets ya subidos no se tocan.",
+    request: z.object({ provider: z.enum(PROVIDERS) }),
+    response: z.object({ ok: z.boolean() }),
+    async handler({ provider }) {
+      await disconnect(provider);
+      return { ok: true };
     },
   }),
 
@@ -972,8 +621,7 @@ export const Actions = {
       deletedCount: z.number(),
       skippedUploadingCount: z.number(),
     }),
-    async handler(ctx) {
-      const db = ctx.db<typeof schema>();
+    async handler() {
       const rows = await db.select().from(schema.tickets);
       // Local = not uploaded to any cloud yet (the «Tickets guardados»
       // category). A ticket mid-upload is left alone so the upload can
@@ -995,10 +643,9 @@ export const Actions = {
         await db
           .delete(schema.tickets)
           .where(eq(schema.tickets.id, row.id));
-        await ctx.blobs.delete(row.pdfBlobKey).catch(() => undefined);
-        await ctx.blobs.delete(row.imageBlobKey).catch(() => undefined);
+        await blobs.delete(row.pdfBlobKey).catch(() => undefined);
+        await blobs.delete(row.imageBlobKey).catch(() => undefined);
       }
-      ctx.invalidateQueries();
       return {
         ok: true,
         deletedCount: deletable.length,
@@ -1011,8 +658,7 @@ export const Actions = {
     description: "Elimina un ticket guardado junto con su PDF y su imagen.",
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ ok: z.boolean() }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+    async handler(args) {
       const [row] = await db
         .select()
         .from(schema.tickets)
@@ -1021,9 +667,8 @@ export const Actions = {
       await db
         .delete(schema.tickets)
         .where(eq(schema.tickets.id, args.id));
-      await ctx.blobs.delete(row.pdfBlobKey).catch(() => undefined);
-      await ctx.blobs.delete(row.imageBlobKey).catch(() => undefined);
-      ctx.invalidateQueries();
+      await blobs.delete(row.pdfBlobKey).catch(() => undefined);
+      await blobs.delete(row.imageBlobKey).catch(() => undefined);
       return { ok: true };
     },
   }),
@@ -1038,9 +683,8 @@ export const Actions = {
       code: z.string(),
       expiresAt: z.string(),
     }),
-    async handler(ctx) {
-      await sweepExpiredPhotoTransfers(ctx);
-      const db = ctx.db<typeof schema>();
+    async handler() {
+      await sweepExpiredPhotoTransfers();
       const id = crypto.randomUUID();
       const pcSecret = crypto.randomUUID() + crypto.randomUUID();
       const code = randomPairingCode();
@@ -1067,12 +711,12 @@ export const Actions = {
       status: z.enum(["esperando", "recibida", "entregada", "caducada"]),
       expiresAt: z.string().nullable(),
     }),
-    async handler(ctx, args) {
-      await sweepExpiredPhotoTransfers(ctx);
-      const row = await findPhotoTransferForPc(ctx, args.transferId, args.pcSecret);
+    async handler(args) {
+      await sweepExpiredPhotoTransfers();
+      const row = await findPhotoTransferForPc(args.transferId, args.pcSecret);
       if (!row) return { status: "caducada" as const, expiresAt: null };
       if (row.status === "esperando" && Date.now() > row.expiresAt.getTime()) {
-        await deletePhotoTransfer(ctx, row);
+        await deletePhotoTransfer(row);
         return { status: "caducada" as const, expiresAt: null };
       }
       return { status: row.status, expiresAt: row.expiresAt.toISOString() };
@@ -1091,9 +735,9 @@ export const Actions = {
       status: z.enum(["esperando", "recibida", "entregada", "caducada"]),
       imageUrl: z.string().nullable(),
     }),
-    async handler(ctx, args) {
-      await sweepExpiredPhotoTransfers(ctx);
-      const row = await findPhotoTransferForPc(ctx, args.transferId, args.pcSecret);
+    async handler(args) {
+      await sweepExpiredPhotoTransfers();
+      const row = await findPhotoTransferForPc(args.transferId, args.pcSecret);
       if (!row || !row.imageBlobKey || row.status === "esperando") {
         return {
           ok: false,
@@ -1101,7 +745,6 @@ export const Actions = {
           imageUrl: null,
         };
       }
-      const db = ctx.db<typeof schema>();
       await db
         .update(schema.photoTransfers)
         .set({ status: "entregada" })
@@ -1109,7 +752,7 @@ export const Actions = {
       return {
         ok: true,
         status: "entregada" as const,
-        imageUrl: await blobUrl(ctx, row.imageBlobKey),
+        imageUrl: blobs.url(row.imageBlobKey),
       };
     },
   }),
@@ -1122,9 +765,9 @@ export const Actions = {
       pcSecret: z.string().min(1).max(120),
     }),
     response: z.object({ ok: z.boolean() }),
-    async handler(ctx, args) {
-      const row = await findPhotoTransferForPc(ctx, args.transferId, args.pcSecret);
-      if (row) await deletePhotoTransfer(ctx, row);
+    async handler(args) {
+      const row = await findPhotoTransferForPc(args.transferId, args.pcSecret);
+      if (row) await deletePhotoTransfer(row);
       return { ok: true };
     },
   }),
@@ -1132,15 +775,14 @@ export const Actions = {
   checkPhotoTransferCode: defineAction({
     description:
       "Comprueba en el móvil que el código del QR del PC sigue vigente antes de hacer la foto.",
-    request: z.object({ code: z.string().trim().min(4).max(20) }),
+    request: z.object({ code: z.string().trim().min(4).max(LIMITS.codigo) }),
     response: z.object({
       ok: z.boolean(),
       error: z.string().nullable(),
       expiresAt: z.string().nullable(),
     }),
-    async handler(ctx, args) {
-      await sweepExpiredPhotoTransfers(ctx);
-      const db = ctx.db<typeof schema>();
+    async handler(args) {
+      await sweepExpiredPhotoTransfers();
       const codeHash = await sha256Hex(normalizePairingCode(args.code));
       const [row] = await db
         .select()
@@ -1162,14 +804,13 @@ export const Actions = {
     description:
       "Envía desde el móvil la foto del ticket al PC emparejado con ese código; el código se invalida tras este único uso y la foto no se guarda como ticket.",
     request: z.object({
-      code: z.string().trim().min(4).max(20),
+      code: z.string().trim().min(4).max(LIMITS.codigo),
       imageBase64: z.string().min(1).max(MAX_IMAGE_BASE64),
       mimeType: z.string().max(40),
     }),
     response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
-    async handler(ctx, args) {
-      await sweepExpiredPhotoTransfers(ctx);
-      const db = ctx.db<typeof schema>();
+    async handler(args) {
+      await sweepExpiredPhotoTransfers();
       const codeHash = await sha256Hex(normalizePairingCode(args.code));
       const [row] = await db
         .select()
@@ -1183,16 +824,13 @@ export const Actions = {
         };
       }
       const imageBlobKey = `photo-transfers/${row.id}.jpg`;
-      await ctx.blobs.put(imageBlobKey, decodeBase64(args.imageBase64), {
-        contentType: "image/jpeg",
-      });
+      await blobs.put(imageBlobKey, Buffer.from(args.imageBase64, "base64"));
       // Single use: from here the code accepts no further upload.
       await db
         .update(schema.photoTransfers)
         .set({ status: "recibida", imageBlobKey })
         .where(eq(schema.photoTransfers.id, row.id));
-      ctx.invalidateQueries();
       return { ok: true, error: null };
     },
   }),
-} satisfies ActionsModule;
+};

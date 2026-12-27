@@ -1,8 +1,0 @@
-{
-  "description": "Una app para fotografiar un ticket, mejorarlo tipo escáner, detectar NIF, empresa, tipo de documento, número, fecha y hora, proponer un nombre de PDF y guardarlo solo tras la confirmación del usuario.",
-  "entry": "client/dist/index.html",
-  "name": "Escaneador de tickets",
-  "platformVersion": 33,
-  "runtime": "typescript",
-  "slug": "escaneador-de-tickets"
-}
