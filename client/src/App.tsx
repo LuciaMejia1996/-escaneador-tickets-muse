@@ -2612,7 +2612,7 @@ export function App() {
 
   // «Detección automática» in the crop editor: detect on the full photo
   // again (not on wherever the points are now) and return corners with
-  // ~1 cm of margin, or null so the editor keeps the frame and warns.
+  // a hair of margin, or null so the editor keeps the frame and warns.
   function detectCropCorners(): Point[] | null {
     const original = originalRef.current;
     if (!original) return null;
@@ -4494,7 +4494,7 @@ function CropEditor({
   aspect: number;
   initialCorners: Point[];
   onCancel: () => void;
-  /** Re-detect the ticket on the full photo; corners with ~1 cm of
+  /** Re-detect the ticket on the full photo; corners with a hair of
    * margin, or null when detection fails (frame stays as it is). */
   onDetect: () => Point[] | null;
   onApply: (corners: Point[]) => void;
@@ -4539,7 +4539,7 @@ function CropEditor({
           setDetectNotice({
             tone: "ok",
             message:
-              "Puntos colocados sobre el ticket, con un margen de ~1 cm. Ajústalos si hace falta.",
+              "Puntos colocados sobre los bordes del ticket. Ajústalos si hace falta.",
           });
         } else {
           setDetectNotice({
@@ -4974,7 +4974,7 @@ function CropEditor({
             }`}
           >
             Vuelve a buscar el ticket en la foto y coloca los puntos sobre
-            él, dejando ~1 cm de margen para no cortar datos.
+            sus bordes, sin cortar datos.
           </p>
           {detectNotice && (
             <StatusBanner
