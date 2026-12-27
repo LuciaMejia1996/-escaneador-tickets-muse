@@ -150,6 +150,12 @@ type CloudProvider = "google_drive" | "dropbox";
 // Nubes cuya carpeta de destino escribe el usuario ('' = la raíz).
 type FolderProvider = Exclude<CloudProvider, "google_drive">;
 type CloudFolders = Record<FolderProvider, string>;
+// Resultado de «Leer tickets de la carpeta», en la tarjeta de su nube.
+interface ImportMessage {
+  provider: CloudProvider;
+  tone: "success" | "error";
+  message: string;
+}
 
 // Destination metadata. Only Drive has a preset folder
 // (TicketEscaneados/<año actual>, configured as the user has it); Dropbox
@@ -705,6 +711,10 @@ function CloudSettingsPanel({
   onRefreshConnections,
   onDisconnect,
   disconnecting,
+  importing,
+  importMessage,
+  onImport,
+  onDismissImportMessage,
   passwordProtected,
   folders,
   saving,
@@ -738,6 +748,10 @@ function CloudSettingsPanel({
   onRefreshConnections: () => void;
   onDisconnect: (provider: CloudProvider) => void;
   disconnecting: boolean;
+  importing: CloudProvider | null;
+  importMessage: ImportMessage | null;
+  onImport: (provider: CloudProvider) => void;
+  onDismissImportMessage: () => void;
   passwordProtected: boolean;
   folders: CloudFolders;
   saving: boolean;
@@ -1026,6 +1040,32 @@ function CloudSettingsPanel({
                       `Usar ${option.name}`
                     )}
                   </button>
+                )}
+                {option.connected && (
+                  <button
+                    type="button"
+                    aria-disabled={importing !== null || undefined}
+                    aria-busy={importing === option.id || undefined}
+                    className="mt-2 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border-2 border-[var(--border)] bg-[var(--surface)] px-4 font-bold text-white aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+                    onClick={() => {
+                      if (importing === null) onImport(option.id);
+                    }}
+                  >
+                    <Icon d={ICONS.refresh} size={18} />
+                    {importing === option.id
+                      ? "Leyendo la carpeta…"
+                      : "Leer tickets de la carpeta"}
+                    <span className="sr-only"> de {option.name}</span>
+                  </button>
+                )}
+                {importMessage?.provider === option.id && (
+                  <AlertBanner
+                    tone={importMessage.tone}
+                    className="mt-2 text-sm font-semibold"
+                    onClose={onDismissImportMessage}
+                  >
+                    {importMessage.message}
+                  </AlertBanner>
                 )}
                 {option.connected && (
                   <button
@@ -1546,32 +1586,37 @@ function TicketCard({
             onDismissSuccess={onDismissSuccess}
             onUpload={onUpload}
           />
-          <a
-            href={ticket.pdfUrl}
-            download={ticket.filename}
-            className="flex min-h-12 w-full min-w-0 items-center justify-center gap-2 rounded-full border-2 border-[var(--accent)] bg-[var(--surface)] px-3 py-2 text-center leading-snug font-bold text-[var(--accent-strong)]"
-            aria-label={`Descargar ${ticket.filename}`}
-          >
-            <Icon d={ICONS.download} size={18} /> Descargar
-          </a>
+          {/* Un ticket leído de Dropbox no tiene copia aquí: se abre allí. */}
+          {ticket.pdfUrl && (
+            <a
+              href={ticket.pdfUrl}
+              download={ticket.filename}
+              className="flex min-h-12 w-full min-w-0 items-center justify-center gap-2 rounded-full border-2 border-[var(--accent)] bg-[var(--surface)] px-3 py-2 text-center leading-snug font-bold text-[var(--accent-strong)]"
+              aria-label={`Descargar ${ticket.filename}`}
+            >
+              <Icon d={ICONS.download} size={18} /> Descargar
+            </a>
+          )}
           {/* «Ver PDF» y «Eliminar» en una sola línea cada uno, con la
               misma altura y el mismo ancho (basis-0 + flex-1) y el
               texto sin partir: sin nowrap, «Ver PDF» se partía en dos
               líneas en el móvil y salía como un óvalo alto descolocado
               junto a «Eliminar». */}
           <div className="flex flex-col items-stretch gap-2 min-[420px]:flex-row">
-            <button
-              type="button"
-              aria-haspopup="dialog"
-              aria-label={`Ver PDF de ${ticket.filename}`}
-              className="flex min-h-12 min-w-0 flex-1 basis-0 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-2 py-2 text-center leading-none font-semibold whitespace-nowrap text-[var(--accent-strong)]"
-              onClick={() => onView(ticket)}
-            >
-              <span className="shrink-0">
-                <Icon d={ICONS.eye} size={18} />
-              </span>
-              <span className="whitespace-nowrap">Ver PDF</span>
-            </button>
+            {ticket.pdfUrl && (
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-label={`Ver PDF de ${ticket.filename}`}
+                className="flex min-h-12 min-w-0 flex-1 basis-0 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-2 py-2 text-center leading-none font-semibold whitespace-nowrap text-[var(--accent-strong)]"
+                onClick={() => onView(ticket)}
+              >
+                <span className="shrink-0">
+                  <Icon d={ICONS.eye} size={18} />
+                </span>
+                <span className="whitespace-nowrap">Ver PDF</span>
+              </button>
+            )}
             <button
               type="button"
               aria-haspopup="dialog"
@@ -2663,6 +2708,7 @@ export function App() {
     let failed = 0;
     for (const ticket of tickets) {
       try {
+        if (!ticket.pdfUrl) throw new Error("El PDF solo está en la nube");
         const response = await fetch(ticket.pdfUrl);
         if (!response.ok) throw new Error("No se ha podido leer el PDF");
         entries.push({
@@ -2880,11 +2926,43 @@ export function App() {
     },
   });
 
+  const [importMessage, setImportMessage] = useState<ImportMessage | null>(
+    null,
+  );
+  const importTickets = useMutation({
+    mutationFn: (provider: CloudProvider) =>
+      api.importCloudTickets({ provider }),
+    onMutate: () => setImportMessage(null),
+    onSuccess: ({ ok, imported }, provider) => {
+      setImportMessage({
+        provider,
+        tone: ok ? "success" : "error",
+        message: !ok
+          ? "No se ha podido leer la carpeta. Inténtalo otra vez en un momento."
+          : imported === 0
+            ? "No hay tickets nuevos en la carpeta."
+            : imported === 1
+              ? "Se ha añadido 1 ticket de la carpeta."
+              : `Se han añadido ${imported} tickets de la carpeta.`,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["tickets"] });
+      void queryClient.invalidateQueries({ queryKey: ["cloud-settings"] });
+    },
+    onError: (_error, provider) =>
+      setImportMessage({
+        provider,
+        tone: "error",
+        message:
+          "No se ha podido leer la carpeta. Inténtalo otra vez en un momento.",
+      }),
+  });
+
   const setCloudFolder = useMutation({
     mutationFn: (args: { provider: FolderProvider; folder: string }) =>
       api.setCloudFolder(args),
     onMutate: () => setCloudSettingsError(""),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["tickets"] });
       void queryClient.invalidateQueries({ queryKey: ["cloud-settings"] });
     },
     onError: () => {
@@ -4070,9 +4148,19 @@ export function App() {
           connected={cloudConnected}
           connectionsLoading={cloudQuery.isPending}
           refreshingConnections={cloudQuery.isFetching}
-          onRefreshConnections={() => void cloudQuery.refetch()}
+          onRefreshConnections={() => {
+            void cloudQuery.refetch();
+            // Al conectar una nube, el servidor añade sus tickets.
+            void ticketsQuery.refetch();
+          }}
           onDisconnect={(provider) => disconnectCloud.mutate(provider)}
           disconnecting={disconnectCloud.isPending}
+          importing={
+            importTickets.isPending ? importTickets.variables : null
+          }
+          importMessage={importMessage}
+          onImport={(provider) => importTickets.mutate(provider)}
+          onDismissImportMessage={() => setImportMessage(null)}
           passwordProtected={cloudQuery.data?.passwordProtected ?? false}
           folders={cloudFolders}
           saving={setCloudProvider.isPending}

@@ -20,6 +20,23 @@ export const PROVIDER_NAMES: Record<Provider, string> = {
   dropbox: "Dropbox",
 };
 
+export const COLUMN_PREFIX = {
+  google_drive: "drive",
+  dropbox: "dropbox",
+} as const satisfies Record<Provider, string>;
+
+// Only a real link on that cloud's own host is stored.
+const FILE_URL: Record<Provider, RegExp> = {
+  google_drive: /^https:\/\/(drive|docs)\.google\.com\//,
+  dropbox: /^https:\/\/(www\.)?dropbox\.com\//,
+};
+export const safeFileUrl = (provider: Provider, url: string | null) =>
+  url && FILE_URL[provider].test(url) ? url : null;
+
+/** Datos del ticket que se guardan también en Drive, junto al PDF. */
+const FIELDS = ["empresa", "nif", "tipo", "numero", "fecha", "hora", "total"] as const;
+export type CloudFields = Partial<Record<(typeof FIELDS)[number], string>>;
+
 const OAUTH: Record<
   Provider,
   { authorizeUrl: string; tokenUrl: string; params: Record<string, string> }
@@ -156,7 +173,10 @@ export async function disconnect(provider: Provider): Promise<void> {
 const refreshing = new Map<Provider, Promise<string | null>>();
 
 /** Token vigente, o null si esa nube no está conectada. */
-async function accessToken(provider: Provider): Promise<string | null> {
+async function accessToken(
+  provider: Provider,
+  renew = false,
+): Promise<string | null> {
   if (!isConfigured(provider)) return null;
   const pending = refreshing.get(provider);
   if (pending) return pending;
@@ -165,7 +185,9 @@ async function accessToken(provider: Provider): Promise<string | null> {
     .from(schema.cloudTokens)
     .where(eq(schema.cloudTokens.provider, provider));
   if (!row) return null;
-  if (row.expiresAt.getTime() > Date.now() + 60_000) return row.accessToken;
+  if (!renew && row.expiresAt.getTime() > Date.now() + 60_000) {
+    return row.accessToken;
+  }
   const refreshToken = row.refreshToken;
   if (!refreshToken) return null;
   // Otra petición puede haber empezado el refresco durante la consulta.
@@ -176,10 +198,11 @@ async function accessToken(provider: Provider): Promise<string | null> {
     refresh_token: refreshToken,
   })
     .catch(async (error) => {
-      // 400/401: el usuario ha retirado el permiso o ha caducado.
+      // Solo se olvida la conexión si la nube dice que el permiso ya no
+      // vale. Un corte de red o una clave mal puesta no la borran.
       if (
         error instanceof HttpError &&
-        (error.status === 400 || error.status === 401)
+        (error.body as { error?: unknown } | null)?.error === "invalid_grant"
       ) {
         await disconnect(provider);
         return null;
@@ -191,38 +214,66 @@ async function accessToken(provider: Provider): Promise<string | null> {
   return refresh;
 }
 
+/** Conectada mientras haya permiso, aunque la nube no responda ahora. */
 export async function isConnected(provider: Provider): Promise<boolean> {
-  return (await accessToken(provider).catch(() => null)) !== null;
+  return (await accessToken(provider).catch(() => "")) !== null;
+}
+
+class NotConnected extends Error {}
+/** La nube ha retirado el permiso: hay que volver a conectarla. */
+class Revoked extends Error {}
+
+/** Hace una petición con el token; si lo rechazan, lo renueva y repite. */
+async function withToken<T>(
+  provider: Provider,
+  run: (token: string) => Promise<T>,
+): Promise<T> {
+  const token = await accessToken(provider);
+  if (!token) throw new NotConnected();
+  try {
+    return await run(token);
+  } catch (error) {
+    if (!(error instanceof HttpError && error.status === 401)) throw error;
+    const renewed = await accessToken(provider, true);
+    if (!renewed) {
+      await disconnect(provider);
+      throw new Revoked();
+    }
+    return run(renewed);
+  }
 }
 
 // --- Subidas ---------------------------------------------------------------
 
 type Uploaded = Pick<UploadResult, "alreadyExisted" | "fileId" | "url">;
 
+const DRIVE_FILES = "https://www.googleapis.com/drive/v3/files";
+const DRIVE_FOLDER = "application/vnd.google-apps.folder";
+const DRIVE_ROOT = "TicketEscaneados";
+const driveQuote = (value: string) =>
+  `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
 async function uploadToDrive(
   token: string,
   segments: string[],
   filename: string,
   pdf: Buffer,
+  fields: CloudFields,
 ): Promise<Uploaded> {
-  const FOLDER = "application/vnd.google-apps.folder";
   const headers = { Authorization: `Bearer ${token}` };
   interface DriveFile {
     id: string;
     webViewLink?: string;
   }
-  const quote = (value: string) =>
-    `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-
   async function find(name: string, parent: string, folder: boolean) {
     const query = new URLSearchParams({
-      q: `name = ${quote(name)} and ${quote(parent)} in parents and mimeType ${folder ? "=" : "!="} '${FOLDER}' and trashed = false`,
+      q: `name = ${driveQuote(name)} and ${driveQuote(parent)} in parents and mimeType ${folder ? "=" : "!="} '${DRIVE_FOLDER}' and trashed = false`,
       orderBy: "createdTime",
       pageSize: "1",
       fields: "files(id,webViewLink)",
     });
     const { files } = await request<{ files: DriveFile[] }>(
-      `https://www.googleapis.com/drive/v3/files?${query}`,
+      `${DRIVE_FILES}?${query}`,
       { headers },
     );
     return files[0] ?? null;
@@ -232,10 +283,10 @@ async function uploadToDrive(
   for (const name of segments) {
     const folder =
       (await find(name, parent, true)) ??
-      (await request<DriveFile>("https://www.googleapis.com/drive/v3/files", {
+      (await request<DriveFile>(DRIVE_FILES, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ name, mimeType: FOLDER, parents: [parent] }),
+        body: JSON.stringify({ name, mimeType: DRIVE_FOLDER, parents: [parent] }),
       }));
     parent = folder.id;
   }
@@ -254,6 +305,12 @@ async function uploadToDrive(
     name: filename,
     mimeType: "application/pdf",
     parents: [parent],
+    // Drive admite 124 bytes por propiedad, contando su nombre.
+    appProperties: Object.fromEntries(
+      Object.entries(fields).filter(
+        ([key, value]) => value && Buffer.byteLength(key + value) <= 124,
+      ),
+    ),
   });
   const created = await request<DriveFile>(
     "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink",
@@ -337,6 +394,7 @@ export async function uploadPdf(
   folder: string,
   filename: string,
   pdf: Buffer,
+  fields: CloudFields,
 ): Promise<UploadResult> {
   const name = PROVIDER_NAMES[provider];
   const fail = (error: string): UploadResult => ({
@@ -348,24 +406,24 @@ export async function uploadPdf(
     error,
   });
   try {
-    const token = await accessToken(provider);
-    if (!token) {
+    const segments = folder.split("/").filter(Boolean);
+    const uploaded = await withToken(provider, (token) =>
+      UPLOADERS[provider](token, segments, filename, pdf, fields),
+    );
+    return { ok: true, folder, error: null, ...uploaded };
+  } catch (error) {
+    if (error instanceof NotConnected) {
       return fail(
         `${name} no está conectado. Conéctalo en el engranaje y vuelve a intentarlo; tu ticket sigue guardado en la app.`,
       );
     }
-    const segments = folder.split("/").filter(Boolean);
-    const uploaded = await UPLOADERS[provider](token, segments, filename, pdf);
-    return { ok: true, folder, error: null, ...uploaded };
-  } catch (error) {
     console.error(
       `Subida a ${name} fallida:`,
       error instanceof HttpError
         ? `${error.message} ${JSON.stringify(error.body).slice(0, 500)}`
         : error,
     );
-    if (error instanceof HttpError && error.status === 401) {
-      await disconnect(provider);
+    if (error instanceof Revoked) {
       return fail(
         `${name} ha retirado el permiso. Vuelve a conectarlo en el engranaje; tu ticket sigue guardado en la app.`,
       );
@@ -380,3 +438,153 @@ export async function uploadPdf(
     );
   }
 }
+
+// --- Lectura ---------------------------------------------------------------
+
+export interface CloudFile {
+  fileId: string;
+  filename: string;
+  url: string | null;
+  folder: string;
+  createdAt: Date;
+  fields: CloudFields;
+}
+
+const isPdf = (name: string) => /\.pdf$/i.test(name);
+
+/** Los PDF de TicketEscaneados y de sus carpetas de cada año. */
+async function listDrive(token: string): Promise<CloudFile[]> {
+  interface DriveFile {
+    id: string;
+    name: string;
+    webViewLink?: string;
+    createdTime: string;
+    appProperties?: Record<string, string>;
+  }
+  async function list(q: string): Promise<DriveFile[]> {
+    const found: DriveFile[] = [];
+    let pageToken = "";
+    do {
+      const query = new URLSearchParams({
+        q: `${q} and trashed = false`,
+        pageSize: "1000",
+        fields:
+          "nextPageToken,files(id,name,webViewLink,createdTime,appProperties)",
+        ...(pageToken ? { pageToken } : {}),
+      });
+      const page = await request<{ files: DriveFile[]; nextPageToken?: string }>(
+        `${DRIVE_FILES}?${query}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      found.push(...page.files);
+      pageToken = page.nextPageToken ?? "";
+    } while (pageToken);
+    return found;
+  }
+  const inside = (id: string, folders: boolean) =>
+    list(
+      `${driveQuote(id)} in parents and mimeType ${folders ? "=" : "!="} '${DRIVE_FOLDER}'`,
+    );
+
+  const folders: { id: string; path: string }[] = [];
+  const roots = await list(
+    `name = '${DRIVE_ROOT}' and 'root' in parents and mimeType = '${DRIVE_FOLDER}'`,
+  );
+  for (const root of roots) {
+    folders.push({ id: root.id, path: DRIVE_ROOT });
+    for (const year of await inside(root.id, true)) {
+      folders.push({ id: year.id, path: `${DRIVE_ROOT}/${year.name}` });
+    }
+  }
+  const files: CloudFile[] = [];
+  for (const { id, path } of folders) {
+    for (const file of await inside(id, false)) {
+      if (!isPdf(file.name)) continue;
+      files.push({
+        fileId: file.id,
+        filename: file.name,
+        url: file.webViewLink ?? null,
+        folder: path,
+        createdAt: new Date(file.createdTime),
+        fields: Object.fromEntries(
+          FIELDS.flatMap((key) => {
+            const value = file.appProperties?.[key];
+            return value ? [[key, value]] : [];
+          }),
+        ),
+      });
+    }
+  }
+  return files;
+}
+
+/** Los PDF de la carpeta elegida en Dropbox, sin entrar en subcarpetas. */
+async function listDropbox(token: string, folder: string): Promise<CloudFile[]> {
+  interface Page {
+    entries: {
+      ".tag": string;
+      id: string;
+      name: string;
+      server_modified: string;
+    }[];
+    cursor: string;
+    has_more: boolean;
+  }
+  const call = (path: string, body: object) =>
+    request<Page>(`https://api.dropboxapi.com/2/files/${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  const segments = folder.split("/").filter(Boolean);
+  const files: CloudFile[] = [];
+  let page: Page;
+  try {
+    page = await call("list_folder", {
+      path: segments.length > 0 ? `/${segments.join("/")}` : "",
+    });
+  } catch (error) {
+    // 409: la carpeta todavía no existe; se creará con la primera subida.
+    if (error instanceof HttpError && error.status === 409) return [];
+    throw error;
+  }
+  for (;;) {
+    for (const entry of page.entries) {
+      if (entry[".tag"] !== "file" || !isPdf(entry.name)) continue;
+      files.push({
+        fileId: entry.id,
+        filename: entry.name,
+        url: `https://www.dropbox.com/home/${[...segments, entry.name]
+          .map(encodeURIComponent)
+          .join("/")}`,
+        folder: segments.join("/"),
+        createdAt: new Date(entry.server_modified),
+        fields: {},
+      });
+    }
+    if (!page.has_more) return files;
+    page = await call("list_folder/continue", { cursor: page.cursor });
+  }
+}
+
+export const listPdfs = (provider: Provider, folder: string) =>
+  withToken(provider, (token) =>
+    provider === "google_drive" ? listDrive(token) : listDropbox(token, folder),
+  );
+
+/** Baja de Drive el PDF de un ticket que subió esta app. */
+export const downloadPdf = (fileId: string) =>
+  withToken("google_drive", async (token) => {
+    const response = await fetch(
+      `${DRIVE_FILES}/${encodeURIComponent(fileId)}?alt=media`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      },
+    );
+    if (!response.ok) throw new HttpError(response.status, null);
+    return Buffer.from(await response.arrayBuffer());
+  });
