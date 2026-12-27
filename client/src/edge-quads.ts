@@ -21,6 +21,8 @@ interface Plane {
   c2: Float32Array;
   /** 1 donde hay trazo oscuro y fino: letras, QR, barras. */
   ink: Uint8Array;
+  /** Tono de lo más claro de la foto, la mejor pista de cómo se ve el papel. */
+  white: { light: number; c1: number; c2: number };
 }
 
 /** x·cos + y·sin = rho; `frame` marca los bordes de la propia foto. */
@@ -153,10 +155,21 @@ function makePlane(image: PixelData, size: number): Plane {
   for (let i = 0; i < ink.length; i++) {
     if ((clean[i] ?? 0) - (lum[i] ?? 0) > 0.22) ink[i] = 1;
   }
+  const levels = Float32Array.from(clean).sort();
+  const light = levels[Math.floor(levels.length * 0.93)] ?? 0;
+  const w1: number[] = [];
+  const w2: number[] = [];
+  for (let i = 0; i < clean.length; i += 3) {
+    if ((clean[i] ?? 0) < light) continue;
+    w1.push(c1[i] ?? 0);
+    w2.push(c2[i] ?? 0);
+  }
+  const middle = (v: number[]) => v.sort((a, b) => a - b)[v.length >> 1] ?? 0;
   return {
     width,
     height,
     raw,
+    white: { light, c1: middle(w1), c2: middle(w2) },
     clean: blur3(clean, width, height),
     c1: blur3(blur3(c1, width, height), width, height),
     c2: blur3(blur3(c2, width, height), width, height),
@@ -345,12 +358,13 @@ function checkSide(plane: Plane, p: Point, q: Point): SideCheck {
 }
 
 /** Papel liso con algo de letra dentro: ni teclas, ni vetas, ni vacío. */
-function interior(plane: Plane, c: Point[]): { ink: number; rough: number; tinted: number } {
+function interior(plane: Plane, c: Point[]): { ink: number; rough: number; tinted: number; foreign: number } {
   const { width, height, clean, ink } = plane;
   const [a, b, d, e] = c as [Point, Point, Point, Point];
   const steps = 26;
   let inkCount = 0;
   let rough = 0;
+  const lights: number[] = [];
   const tones1: number[] = [];
   const tones2: number[] = [];
   const at = (u: number, v: number): Point => ({
@@ -369,6 +383,7 @@ function interior(plane: Plane, c: Point[]): { ink: number; rough: number; tinte
         (clean[k + 3 * width] ?? 0) - (clean[k - 3 * width] ?? 0),
       );
       if (g > 0.09) rough++;
+      lights.push(clean[k] ?? 0);
       tones1.push(plane.c1[k] ?? 0);
       tones2.push(plane.c2[k] ?? 0);
     }
@@ -379,11 +394,15 @@ function interior(plane: Plane, c: Point[]): { ink: number; rough: number; tinte
   const middle = (values: number[]) => [...values].sort((p, q) => p - q)[n >> 1] ?? 0;
   const m1 = middle(tones1);
   const m2 = middle(tones2);
+  const { white } = plane;
+  const foreign =
+    Math.min(0.5, Math.max(0, white.light - middle(lights) - 0.12)) +
+    Math.min(0.5, Math.max(0, Math.abs(m1 - white.c1) + Math.abs(m2 - white.c2) - 0.08)) * 2;
   let tinted = 0;
   for (let i = 0; i < n; i++) {
     if (Math.abs((tones1[i] ?? 0) - m1) + Math.abs((tones2[i] ?? 0) - m2) > 0.14) tinted++;
   }
-  return { ink: inkCount / (n * 4), rough: rough / n, tinted: tinted / n };
+  return { ink: inkCount / (n * 4), rough: rough / n, tinted: tinted / n, foreign };
 }
 
 /** Cuánto borde hay por ahí fuera sin buscarlo: teclas, cuadros, vetas. */
@@ -547,6 +566,7 @@ function scoreQuad(plane: Plane, corners: Point[], frameSides: number): { score:
     truncated * 0.8 -
     Math.max(0, inner.rough - 0.07) * 7 -
     Math.max(0, inner.tinted - 0.03) * 6 -
+    inner.foreign * 1.2 -
     inkOnEdges(plane, corners) * 2 -
     Math.max(0, 0.03 - inner.ink) * 14 -
     Math.max(0, inner.ink - 0.42) * 2 +
