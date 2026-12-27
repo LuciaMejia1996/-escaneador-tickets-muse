@@ -378,6 +378,30 @@ test("lee la carpeta de Dropbox sin tomar otros PDF por tickets", async () => {
   assert.equal(tickets.some((t: any) => t.filename === "contrato.pdf"), false);
   const game = tickets.find((t: any) => t.empresa === "Game");
   assert.deepEqual([game.numero, game.fecha, game.dropboxStatus, game.pdfUrl], ["0115007460", "2025-02-14", "subido", ""]);
+
+  // Con el permiso de lectura, el mismo ticket ya ofrece su PDF y su foto.
+  const { buildPdfFromJpeg } = await import("../../client/src/pdf");
+  const jpeg = new Uint8Array([0xff, 0xd8, 9, 9, 0xff, 0xd9]);
+  const pdf = buildPdfFromJpeg(jpeg, 10, 20, "x");
+  assert.equal((await post("getCloudSettings", {})).body.dropboxReads, false);
+  calls = [];
+  await connect("dropbox", {
+    access_token: "t", refresh_token: "r", expires_in: 3600,
+    scope: "files.content.read files.content.write files.metadata.read",
+  });
+  assert.equal((await post("getCloudSettings", {})).body.dropboxReads, true);
+  const readable = (await post("listTickets", {})).body.tickets.find((t: any) => t.id === game.id);
+  const simulated = globalThis.fetch;
+  globalThis.fetch = (async (input: string, init: RequestInit) => {
+    assert.match(String(input), /\/2\/files\/download$/);
+    assert.equal((init.headers as Record<string, string>)["Dropbox-API-Arg"], '{"path":"id:b"}');
+    return new Response(pdf);
+  }) as typeof fetch;
+  for (const [url, expected] of [[readable.imageUrl, jpeg], [readable.pdfUrl, pdf]]) {
+    const response = await realFetch(base + url, { headers: { cookie } });
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), expected);
+  }
+  globalThis.fetch = simulated;
   fake = () => [409, {}];
   assert.deepEqual((await post("importCloudTickets", { provider: "dropbox" })).body, { ok: true, imported: 0 });
   fake = () => [500, {}];

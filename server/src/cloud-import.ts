@@ -4,7 +4,9 @@ import { eq, or } from "drizzle-orm";
 import { blobs } from "./blobs";
 import {
   downloadPdf,
+  linkedProviders,
   listPdfs,
+  readsDropbox,
   safeFileUrl,
   COLUMN_PREFIX,
   type Provider,
@@ -137,12 +139,23 @@ function jpegFromPdf(pdf: Buffer): Buffer | null {
   return pdf.subarray(start, start + Number(head[1]));
 }
 
-export const canRestore = (row: TicketRow) =>
-  row.driveStatus === "subido" && Boolean(row.driveFileId);
+/** La nube de la que se puede traer el PDF de un ticket, si la hay. */
+export function restoreSource(
+  row: TicketRow,
+  dropboxReadable: boolean,
+): { provider: Provider; fileId: string } | null {
+  if (row.driveStatus === "subido" && row.driveFileId) {
+    return { provider: "google_drive", fileId: row.driveFileId };
+  }
+  if (dropboxReadable && row.dropboxStatus === "subido" && row.dropboxFileId) {
+    return { provider: "dropbox", fileId: row.dropboxFileId };
+  }
+  return null;
+}
 
 const restoring = new Map<number, Promise<void>>();
 
-/** Lee un fichero de un ticket; si falta aquí, lo trae de Drive. */
+/** Lee un fichero de un ticket; si falta aquí, lo trae de la nube. */
 export async function readTicketBlob(key: string): Promise<Buffer | null> {
   const local = await blobs.read(key).catch(() => null);
   if (local) return local;
@@ -152,13 +165,23 @@ export async function readTicketBlob(key: string): Promise<Buffer | null> {
     .where(
       or(eq(schema.tickets.pdfBlobKey, key), eq(schema.tickets.imageBlobKey, key)),
     );
-  if (!row || !canRestore(row)) return null;
+  if (!row) return null;
+  const [linked, dropboxReadable] = await Promise.all([
+    linkedProviders(),
+    readsDropbox(),
+  ]);
+  const source = restoreSource(
+    // Una nube quitada no sirve para traer nada.
+    linked.has("google_drive") ? row : { ...row, driveStatus: "" },
+    dropboxReadable,
+  );
+  if (!source) return null;
   // Con el PDF ya aquí, si falta la imagen es que no se pudo sacar de él.
   if (key === row.imageBlobKey && blobs.url(row.pdfBlobKey)) return null;
   let pending = restoring.get(row.id);
   if (!pending) {
     pending = (async () => {
-      const pdf = await downloadPdf(row.driveFileId!);
+      const pdf = await downloadPdf(source.provider, source.fileId);
       const jpeg = jpegFromPdf(pdf);
       if (jpeg) await blobs.put(row.imageBlobKey, jpeg);
       await blobs.put(row.pdfBlobKey, pdf);
@@ -168,7 +191,7 @@ export async function readTicketBlob(key: string): Promise<Buffer | null> {
   try {
     await pending;
   } catch (error) {
-    console.error(`No se ha podido traer ${row.filename} de Drive:`, error);
+    console.error(`No se ha podido traer ${row.filename} de la nube:`, error);
     return null;
   }
   return blobs.read(key).catch(() => null);

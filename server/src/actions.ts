@@ -34,11 +34,12 @@ import {
   isConnected,
   linkedProviders,
   readsAllDrive,
+  readsDropbox,
   safeFileUrl,
   uploadPdf,
   type Provider,
 } from "./cloud";
-import { canRestore, importTickets, readTicketBlob } from "./cloud-import";
+import { restoreSource, importTickets, readTicketBlob } from "./cloud-import";
 import { config } from "./config";
 import { db } from "./db";
 import { sweepExpiredTickets, ticketExpiresAt, uploadInFlight } from "./expiry";
@@ -87,10 +88,10 @@ const folderProviderShape = z.enum(["dropbox"]);
 
 type TicketRow = typeof schema.tickets.$inferSelect;
 
-function mapTicket(row: TicketRow) {
-  // Lo que falte aquí pero esté en Drive se trae al abrirlo.
+function mapTicket(row: TicketRow, dropboxReadable = false) {
+  // Lo que falte aquí pero esté en la nube se trae al abrirlo.
   const fileUrl = (key: string) =>
-    blobs.url(key) || (canRestore(row) ? `/blobs/${key}` : "");
+    blobs.url(key) || (restoreSource(row, dropboxReadable) ? `/blobs/${key}` : "");
   return {
     id: row.id,
     filename: row.filename,
@@ -311,7 +312,12 @@ export const Actions = {
     response: z.object({ tickets: z.array(ticketShape) }),
     async handler() {
       await sweepExpiredTickets();
-      return { tickets: (await visibleTickets()).map(mapTicket) };
+      const dropboxReadable = await readsDropbox();
+      return {
+        tickets: (await visibleTickets()).map((row) =>
+          mapTicket(row, dropboxReadable),
+        ),
+      };
     },
   }),
 
@@ -519,6 +525,7 @@ export const Actions = {
       provider: cloudProviderShape,
       googleDriveConnected: z.boolean(),
       googleDriveReadsAll: z.boolean(),
+      dropboxReads: z.boolean(),
       dropboxConnected: z.boolean(),
       dropboxFolder: z.string(),
       passwordProtected: z.boolean(),
@@ -532,6 +539,7 @@ export const Actions = {
         provider: row?.provider ?? "google_drive",
         googleDriveConnected: googleDrive ?? false,
         googleDriveReadsAll: await readsAllDrive(),
+        dropboxReads: await readsDropbox(),
         dropboxConnected: dropbox ?? false,
         dropboxFolder: row?.dropboxFolder ?? "",
         passwordProtected: Boolean(config.password),

@@ -58,7 +58,8 @@ const OAUTH: Record<
     authorizeUrl: "https://www.dropbox.com/oauth2/authorize",
     tokenUrl: "https://api.dropboxapi.com/oauth2/token",
     params: {
-      scope: "files.content.write files.metadata.read",
+      // Sin `scope`, Dropbox pide los permisos marcados en su consola: así
+      // «files.content.read» es opcional y su falta no impide conectar.
       token_access_type: "offline",
     },
   },
@@ -247,14 +248,21 @@ export async function isConnected(provider: Provider): Promise<boolean> {
   return (await accessToken(provider).catch(() => "")) !== null;
 }
 
-/** ¿Puede leer también los PDF de Drive que no subió esta app? */
-export async function readsAllDrive(): Promise<boolean> {
+const DROPBOX_READ_SCOPE = "files.content.read";
+
+async function hasScope(provider: Provider, scope: string): Promise<boolean> {
   const [row] = await db
     .select()
     .from(schema.cloudTokens)
-    .where(eq(schema.cloudTokens.provider, "google_drive"));
-  return row?.scope?.split(" ").includes(DRIVE_READ_SCOPE) ?? false;
+    .where(eq(schema.cloudTokens.provider, provider));
+  return row?.scope?.split(" ").includes(scope) ?? false;
 }
+
+/** ¿Puede leer también los PDF de Drive que no subió esta app? */
+export const readsAllDrive = () => hasScope("google_drive", DRIVE_READ_SCOPE);
+
+/** ¿Puede traer de Dropbox el PDF de un ticket? */
+export const readsDropbox = () => hasScope("dropbox", DROPBOX_READ_SCOPE);
 
 class NotConnected extends Error {}
 /** La nube ha retirado el permiso: hay que volver a conectarla. */
@@ -636,16 +644,25 @@ export const listPdfs = (provider: Provider, folder: string) =>
     provider === "google_drive" ? listDrive(token) : listDropbox(token, folder),
   );
 
-/** Baja de Drive el PDF de un ticket que subió esta app. */
-export const downloadPdf = (fileId: string) =>
-  withToken("google_drive", async (token) => {
-    const response = await fetch(
-      `${DRIVE_FILES}/${encodeURIComponent(fileId)}?alt=media`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      },
-    );
+/** Baja de la nube el PDF de un ticket. */
+export const downloadPdf = (provider: Provider, fileId: string) =>
+  withToken(provider, async (token) => {
+    const headers = { Authorization: `Bearer ${token}` };
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+    const response =
+      provider === "google_drive"
+        ? await fetch(
+            `${DRIVE_FILES}/${encodeURIComponent(fileId)}?alt=media`,
+            { headers, signal },
+          )
+        : await fetch("https://content.dropboxapi.com/2/files/download", {
+            method: "POST",
+            headers: {
+              ...headers,
+              "Dropbox-API-Arg": JSON.stringify({ path: fileId }),
+            },
+            signal,
+          });
     if (!response.ok) throw new HttpError(response.status, null);
     return Buffer.from(await response.arrayBuffer());
   });

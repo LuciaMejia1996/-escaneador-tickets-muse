@@ -10,6 +10,8 @@ const CASES: [Background, Light, number][] = [
   ["marmol", "normal", 117],
   ["tela", "sombra", 122],
   ["teclado", "degradado", 128],
+  ["mesa-blanca", "normal", 4241],
+  ["mesa-blanca", "calida", 4243],
 ];
 
 for (const [background, light, seed] of CASES) {

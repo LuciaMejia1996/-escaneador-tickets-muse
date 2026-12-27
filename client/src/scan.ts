@@ -2276,7 +2276,7 @@ export function detectDocumentCorners(image: PixelData): Point[] | null {
 /** Above this the four edges speak for themselves (4 full sides ≈ 3). */
 const EDGE_TRUST = 1.2;
 /** Below this the "edges" are texture, not a ticket. */
-const EDGE_MINIMUM = 0.9;
+const EDGE_MINIMUM = 0.4;
 
 function detectByPaper(image: PixelData): Point[] | null {
   const { width, height } = image;

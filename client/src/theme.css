@@ -238,3 +238,23 @@
 .ticket-slide-prev {
   animation: ticket-slide-prev 0.25s ease-out;
 }
+
+/*
+ * Safari en iPhone y iPad dibuja los campos de fecha y hora con su propio
+ * control: ignora el ancho de la columna (se pisan y se salen de la
+ * pantalla) y los deja más bajos que el resto. Sin ese aspecto propio se
+ * comportan como los demás; al tocarlos se abre el mismo selector.
+ */
+@layer base {
+  input[type="date"],
+  input[type="time"] {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  input::-webkit-date-and-time-value {
+    margin: 0;
+    min-height: 24px;
+    line-height: 24px;
+    text-align: left;
+  }
+}
