@@ -85,6 +85,9 @@ No sirven los alojamientos sin disco (GitHub Pages, Vercel, Netlify).
   en la nube» (ya subidos), con búsqueda por empresa, número o NIF y filtros de
   fecha y rango. Ambas listas se pueden replegar y se despliegan solas al
   buscar.
+- **Los tickets locales son temporales**: se borran solos, con su PDF y su
+  imagen, a las 12 horas de guardarlos. Cada uno muestra cuándo. Los ya subidos
+  a una nube no caducan en la app.
 - Subida manual a la nube, solo cuando el usuario pulsa: Google Drive
   (carpeta `TicketEscaneados/<año actual>`, creada si no existe), Dropbox o Box
   (carpeta elegida por el usuario). Microsoft OneDrive aparece como «no
@@ -145,6 +148,7 @@ sola contraseña y una sola colección de tickets: no es una app multiusuario.
   PDF en `src/pdf.ts`.
 - `server/src/` — servidor Hono: `app.ts` (rutas y sesión), `actions.ts`
   (acciones), `reader.ts` y `ticket-text.ts` (lectura), `cloud.ts` (nubes),
+  `expiry.ts` (caducidad de los tickets locales),
   `db.ts` y `blobs.ts` (almacenamiento).
 - `drizzle/` — migraciones de la base de datos SQLite, aplicadas al arrancar.
 

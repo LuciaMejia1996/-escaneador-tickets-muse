@@ -234,6 +234,17 @@ function cloudState(ticket: Ticket, provider: CloudProvider) {
   }
 }
 
+// «Se borra el lunes a las 03:20», para los tickets aún sin subir.
+function expiryText(expiresAt: string): string {
+  const date = new Date(expiresAt);
+  const day = date.toLocaleDateString("es-ES", { weekday: "long" });
+  const time = date.toLocaleTimeString("es-ES", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return `Se borra el ${day} a las ${time}`;
+}
+
 // Search text without accents or case, so «dia» also finds «Día»
 // in either list («Tickets guardados» and «Tickets en la nube» are
 // filtered from the same result, below).
@@ -1141,8 +1152,8 @@ function CloudSettingsPanel({
               onClose={() => setDismissedNotConnected(provider)}
             >
               {provider === "microsoft_onedrive"
-                ? "Microsoft OneDrive todavía no está disponible, así que no se puede elegir: elige otro destino de arriba. Tus tickets seguirán guardados en la app, y los que ya están en la nube no se tocan."
-                : `${CLOUD_META[provider].fullName} está elegido pero no está conectado, así que las subidas no podrán hacerse hasta que lo conectes con el botón «Conectar ${CLOUD_META[provider].fullName}» de su tarjeta. Tus tickets seguirán guardados en la app, y los que ya están en la nube no se tocan.`}
+                ? "Microsoft OneDrive todavía no está disponible, así que no se puede elegir: elige otro destino de arriba. Tus tickets seguirán en la app hasta que caduquen, a las 12 horas, y los que ya están en la nube no se tocan."
+                : `${CLOUD_META[provider].fullName} está elegido pero no está conectado, así que las subidas no podrán hacerse hasta que lo conectes con el botón «Conectar ${CLOUD_META[provider].fullName}» de su tarjeta. Tus tickets seguirán en la app hasta que caduquen, a las 12 horas, y los que ya están en la nube no se tocan.`}
             </AlertBanner>
           )}
         {saveError && dismissedSaveError !== saveError && (
@@ -1496,7 +1507,8 @@ function SyncCloudMenu({
                     Ahora mismo no hay ninguna nube conectada, así que
                     no se puede sincronizar. Conecta Google Drive,
                     Dropbox o Box en Configuración y vuelve a intentarlo; tus
-                    tickets seguirán guardados en la app.
+                    tickets seguirán en la app hasta que caduquen, a las 12
+                    horas.
                   </AlertBanner>
                 )}
                 <div className="mt-5 flex flex-col gap-3">
@@ -1639,6 +1651,11 @@ function TicketCard({
         <p className="mt-1 font-mono text-xs break-all text-[var(--dim)]">
           {ticket.filename}
         </p>
+        {ticket.expiresAt && (
+          <p className="mt-1 text-sm font-semibold">
+            {expiryText(ticket.expiresAt)}
+          </p>
+        )}
         {/* El botón de la nube justo encima de «Descargar», como pidió
             the user; ambos a todo el ancho para que en el móvil no se
             aprieten ni se partan. */}
@@ -2106,7 +2123,10 @@ export function App() {
         ),
       )
         ? 4000
-        : false,
+        : // Los tickets locales caducan: que desaparezcan también de aquí.
+          query.state.data?.tickets.some((t) => t.expiresAt)
+          ? 60_000
+          : false,
   });
   const tickets = useMemo(
     () => ticketsQuery.data?.tickets ?? [],
@@ -3600,7 +3620,8 @@ export function App() {
                     hidden={!localSectionOpen}
                   >
                     <p className="mt-1 text-sm text-[var(--dim)]">
-                      Guardados en la app, todavía sin subir a la nube.
+                      Guardados en la app, todavía sin subir a la nube. Se borran
+                      solos a las 12 horas: descárgalos o súbelos antes.
                     </p>
                     <TicketList
                       {...ticketListShared}
@@ -4115,6 +4136,12 @@ export function App() {
             </h1>
             <p className="mt-2 font-mono text-base break-all min-[700px]:col-start-2 min-[700px]:row-start-4">
               {savedTicketLive.filename}
+              {savedTicketLive.expiresAt && (
+                <span className="mt-2 block font-sans font-semibold break-normal">
+                  {expiryText(savedTicketLive.expiresAt)}. Descárgalo o súbelo a
+                  la nube antes.
+                </span>
+              )}
             </p>
             <img
               src={savedTicketLive.imageUrl}

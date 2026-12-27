@@ -158,6 +158,47 @@ test("foto del móvil al PC, de un solo uso", async () => {
   assert.equal((await realFetch(base + claim.imageUrl, { headers: { cookie } })).status, 404);
 });
 
+test("los tickets locales caducan a las 12 horas; los de la nube no", async () => {
+  const { db } = await import("../src/db");
+  const { tickets } = await import("../src/schema");
+  const { eq } = await import("drizzle-orm");
+  const HOUR = 3_600_000;
+  const age = (id: number, ms: number, extra = {}) =>
+    db.update(tickets).set({ createdAt: new Date(Date.now() - ms), ...extra })
+      .where(eq(tickets.id, id)).run();
+  const list = async () => (await post("listTickets", {})).body.tickets as any[];
+
+  const [vivo, caducado, subido, subiendo, atascado, fallido] = [
+    await newTicket(), await newTicket(), await newTicket(),
+    await newTicket(), await newTicket(), await newTicket(),
+  ];
+  const before = await list();
+  const find = (rows: any[], id: number) => rows.find((t) => t.id === id);
+  const fresh = find(before, vivo);
+  assert.equal(Date.parse(fresh.expiresAt) - Date.parse(fresh.createdAt), 12 * HOUR);
+
+  age(vivo, 12 * HOUR - 60_000);
+  age(caducado, 12 * HOUR);
+  age(subido, 100 * HOUR, { driveStatus: "subido" });
+  age(subiendo, 13 * HOUR, { boxStatus: "subiendo", boxStartedAt: new Date() });
+  age(atascado, 13 * HOUR, {
+    boxStatus: "subiendo", boxStartedAt: new Date(Date.now() - HOUR),
+  });
+  age(fallido, 13 * HOUR, { dropboxStatus: "error" });
+
+  const after = await list();
+  for (const id of [vivo, subido, subiendo]) assert.ok(find(after, id));
+  for (const id of [caducado, atascado, fallido]) {
+    assert.equal(find(after, id), undefined);
+    for (const url of [find(before, id).pdfUrl, find(before, id).imageUrl]) {
+      assert.equal((await realFetch(base + url, { headers: { cookie } })).status, 404);
+    }
+  }
+  assert.equal(find(after, subido).expiresAt, null);
+  const url = find(after, subido).pdfUrl;
+  assert.equal((await realFetch(base + url, { headers: { cookie } })).status, 200);
+});
+
 test("nube sin conectar: avisa y no pierde el ticket", async () => {
   const id = await newTicket();
   const { body } = await post("uploadTicket", { id, provider: "box" });

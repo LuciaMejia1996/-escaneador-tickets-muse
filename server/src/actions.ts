@@ -35,6 +35,7 @@ import {
 } from "./cloud";
 import { config } from "./config";
 import { db } from "./db";
+import { sweepExpiredTickets, ticketExpiresAt, uploadInFlight } from "./expiry";
 import { LIMITS } from "./limits";
 import { readTicket } from "./reader";
 import * as schema from "./schema";
@@ -58,6 +59,8 @@ const ticketShape = z.object({
   pdfUrl: z.string(),
   imageUrl: z.string(),
   createdAt: z.string(),
+  // Cuándo se borrará solo; null si ya está en la nube.
+  expiresAt: z.string().nullable(),
   // Drive state: "" | "subiendo" | "subido" | "error".
   driveStatus: z.string(),
   driveUrl: z.string().nullable(),
@@ -108,6 +111,7 @@ function mapTicket(row: TicketRow) {
     pdfUrl: blobs.url(row.pdfBlobKey),
     imageUrl: blobs.url(row.imageBlobKey),
     createdAt: row.createdAt.toISOString(),
+    expiresAt: ticketExpiresAt(row)?.toISOString() ?? null,
     driveStatus: row.driveStatus,
     driveUrl: row.driveUrl,
     driveFolder: row.driveFolder,
@@ -134,10 +138,6 @@ function mapTicket(row: TicketRow) {
 function normalizeNumero(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
-
-// A «subiendo» older than this with no result counts as stuck, so the user
-// can retry; the name check in the cloud prevents a duplicate file.
-const UPLOAD_STALE_MS = 10 * 60 * 1000;
 
 function currentYearMadrid(): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -247,7 +247,7 @@ async function deletePhotoTransfer(row: PhotoTransferRow) {
 
 // Expired pairings (and their photos) never linger: every pairing action
 // sweeps them first. A received photo keeps its claim grace window.
-async function sweepExpiredPhotoTransfers() {
+export async function sweepExpiredPhotoTransfers() {
   const rows = await db.select().from(schema.photoTransfers);
   const now = Date.now();
   for (const row of rows) {
@@ -320,6 +320,7 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ tickets: z.array(ticketShape) }),
     async handler() {
+      await sweepExpiredTickets();
       const rows = await db
         .select()
         .from(schema.tickets)
@@ -362,6 +363,7 @@ export const Actions = {
       ticket: ticketShape.nullable(),
     }),
     async handler(args) {
+      await sweepExpiredTickets();
       const filename = cleanFilename(args.filename);
 
       if (!args.force) {
@@ -430,6 +432,7 @@ export const Actions = {
       ticket: ticketShape.nullable(),
     }),
     async handler({ id, provider }) {
+      await sweepExpiredTickets();
       const [row] = await db
         .select()
         .from(schema.tickets)
@@ -445,9 +448,9 @@ export const Actions = {
       }
       const prefix = COLUMN_PREFIX[provider];
       const status = row[`${prefix}Status`];
-      const startedAt = row[`${prefix}StartedAt`]?.getTime() ?? 0;
-      const inFlight =
-        status === "subiendo" && Date.now() - startedAt < UPLOAD_STALE_MS;
+      // Una subida atascada se puede reintentar; la comprobación del
+      // nombre en la nube evita duplicar el fichero.
+      const inFlight = uploadInFlight(status, row[`${prefix}StartedAt`]);
       if (status === "subido" || inFlight) {
         return {
           ok: true,
