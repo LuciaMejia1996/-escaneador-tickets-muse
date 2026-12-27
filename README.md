@@ -90,11 +90,11 @@ No sirven los alojamientos sin disco (GitHub Pages, Vercel, Netlify).
   imagen, a las 12 horas de guardarlos. Cada uno muestra cuándo. Los ya subidos
   a una nube no caducan en la app.
 - Subida manual a la nube, solo cuando el usuario pulsa: Google Drive
-  (carpeta `TicketEscaneados/<año actual>`, creada si no existe) o Dropbox
+  (carpeta `TicketEscaneados`, creada si no existe) o Dropbox
   (carpeta elegida por el usuario).
 - Al conectar una nube (o con «Leer tickets de la carpeta») aparecen en la app los
-  tickets que ya estaban allí: en Drive, los que subió esta app a cualquier año
-  de `TicketEscaneados`; en Dropbox, los de la carpeta elegida que tengan nombre
+  tickets que ya estaban allí: en Drive, los de `TicketEscaneados` y sus
+  subcarpetas; en Dropbox, los de la carpeta elegida que tengan nombre
   de ticket con su fecha. Los de Dropbox se abren allí, sin copia en la app.
 - Descarga de todos los tickets en un ZIP, sincronización de los locales con
   la nube y borrado con confirmación.
@@ -131,8 +131,9 @@ Google solo admite `http://` para `localhost`; para cualquier otra dirección
 exige HTTPS. Mientras la aplicación de Google esté «en pruebas», la conexión
 caduca a los 7 días: publícala para que dure.
 
-Con `drive.file` la app solo ve lo que ella misma crea. Si ya tenías una carpeta
-`TicketEscaneados` hecha desde Muse, no la verá y creará otra con el mismo nombre.
+Con `drive.file` la app solo ve lo que ella misma crea. Si ya tenías tickets en
+una carpeta `TicketEscaneados` hecha a mano o desde Muse, pulsa «Dar permiso para
+leerlos» en el engranaje: añade `drive.readonly`, que es de solo lectura.
 
 ## Datos y privacidad
 

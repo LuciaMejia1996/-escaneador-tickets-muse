@@ -85,6 +85,13 @@
       "when": 1798340000000,
       "tag": "0012_onedrive_in_box_out",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798350000000,
+      "tag": "0013_cloud_token_scope",
+      "breakpoints": true
     }
   ]
 }
