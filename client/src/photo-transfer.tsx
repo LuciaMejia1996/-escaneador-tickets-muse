@@ -2,11 +2,10 @@
 // there, as the home screen's main action instead of «Fotografiar
 // ticket», which is phone-only) pressing it opens a floating window
 // (centred, darkened backdrop) with a QR carrying a short-lived,
-// single-use pairing code; «Cancelar» or its × closes it. Muse spaces have no public
-// link a phone camera could open straight into this app, so the phone
-// opens this same app with the same Muse account, taps «Enviar foto
-// al PC» on its home screen (below «Elegir de la galería») and scans
-// the QR from inside the app (or types the code). The PC waits,
+// single-use pairing code; «Cancelar» or its × closes it. The QR is a
+// link to this same app («/?codigo=XXXX-XXXX»): the phone's own camera
+// opens it straight on the photo step. It can also be scanned from
+// «Enviar foto al PC» on the phone's home screen, or typed. The PC waits,
 // receives the photo automatically and continues the normal flow
 // (automatic crop, enhancement, detected data); the photo is not saved
 // as a ticket until the user presses «Guardar ticket».
@@ -14,17 +13,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import jsQR from "jsqr";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
+import { LIMITS } from "../../server/src/limits";
 import { api } from "./api";
 import { canvasToJpeg, loadPhoto } from "./scan";
 import { StatusBanner } from "./banner";
 import { useFocusTrap } from "./modal-focus";
 import { PhotoPickButton } from "./photo-pick";
 
-const FIELDS = actionFields<typeof Actions>();
-
-const QR_PREFIX = "escaneador-de-tickets:";
 // Same alphabet the server generates codes from: no I, L, O, 0 or 1,
 // so a code read off the PC screen is hard to mistype.
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -32,21 +27,25 @@ const CODE_PATTERN = new RegExp(
   `^([${CODE_CHARS}]{4})-?([${CODE_CHARS}]{4})$`,
 );
 
-// Extracts the pairing code from a scanned QR payload or from what
-// the user typed. The QR payload is «escaneador-de-tickets:XXXX-XXXX»:
-// only the part after the prefix is the code. (Matching the first
-// 8 letters anywhere used to read «ESCA-NEAD» out of the prefix
-// itself, so every scanned QR was rejected as invalid.)
+// Extracts the pairing code from a scanned QR link
+// («https://…/?codigo=XXXX-XXXX») or from what the user typed.
 export function extractCode(text: string): string | null {
-  const upper = text.trim().toUpperCase();
-  const prefixAt = upper.indexOf(QR_PREFIX.toUpperCase());
-  const candidate =
-    prefixAt >= 0
-      ? upper.slice(prefixAt + QR_PREFIX.length).trim()
-      : upper.replace(/\s+/g, "");
-  const match = candidate.match(CODE_PATTERN);
+  const value = text.trim();
+  const inLink = URL.canParse(value)
+    ? (new URL(value).searchParams.get("codigo") ?? "")
+    : value;
+  const match = inLink.toUpperCase().replace(/\s+/g, "").match(CODE_PATTERN);
   return match ? `${match[1]}-${match[2]}` : null;
 }
+
+export function pairingCodeFromUrl(): string | null {
+  return extractCode(location.href);
+}
+
+// «localhost» en el QR llevaría al móvil a sí mismo, no a este PC.
+const isLocalOnly = ["localhost", "127.0.0.1", "[::1]"].includes(
+  location.hostname,
+);
 
 // Formats what the user types as XXXX-XXXX, dropping characters that can
 // never be in a code, so the field itself shows the right shape.
@@ -159,7 +158,7 @@ export function PcQrCard({ onPhoto }: { onPhoto: (file: File) => void }) {
         code: created.code,
         expiresAt: created.expiresAt,
       };
-      const url = await QRCode.toDataURL(`${QR_PREFIX}${created.code}`, {
+      const url = await QRCode.toDataURL(`${location.origin}/?codigo=${created.code}`, {
         width: 640,
         margin: 2,
         errorCorrectionLevel: "M",
@@ -356,11 +355,17 @@ export function PcQrCard({ onPhoto }: { onPhoto: (file: File) => void }) {
             {phase === "waiting" && session ? (
               <>
                 <p className="mt-2 text-base text-[var(--dim)]">
-                  Abre la app en tu móvil con tu cuenta de Muse y toca
-                  «Enviar foto al PC», debajo de «Elegir de la galería».
-                  Escanea este código QR y la foto llegará aquí sola,
-                  recortada y mejorada como siempre.
+                  Escanea este código QR con la cámara del móvil, abre el
+                  enlace y haz la foto: llegará aquí sola, recortada y
+                  mejorada como siempre.
                 </p>
+                {isLocalOnly && (
+                  <p className="mt-3 rounded-2xl bg-[var(--warning-bg)] p-3 text-left text-sm font-semibold text-[var(--warning)]">
+                    Has abierto la app como «{location.hostname}», una
+                    dirección que el móvil no puede alcanzar. Ábrela en este
+                    PC con su dirección de red para que el QR funcione.
+                  </p>
+                )}
                 {qrUrl && (
                   <img
                     src={qrUrl}
@@ -514,7 +519,7 @@ function cameraErrorMessage(error: unknown): string {
   const name =
     error instanceof DOMException ? error.name : "";
   if (name === "NotAllowedError" || name === "SecurityError") {
-    return "La cámara no tiene permiso aquí. Dale permiso de cámara a Muse en los ajustes del móvil, o escribe el código del PC.";
+    return "La cámara no tiene permiso aquí. Dale permiso de cámara a esta web en los ajustes del navegador, o escribe el código del PC.";
   }
   if (name === "NotFoundError" || name === "OverconstrainedError") {
     return "No he encontrado una cámara utilizable. Escribe el código del PC.";
@@ -525,7 +530,13 @@ function cameraErrorMessage(error: unknown): string {
   return "No he podido abrir la cámara aquí. Reinténtalo o escribe el código del PC.";
 }
 
-export function MobileSendToPc({ onBack }: { onBack: () => void }) {
+export function MobileSendToPc({
+  onBack,
+  initialCode,
+}: {
+  onBack: () => void;
+  initialCode: string | null;
+}) {
   const [step, setStep] = useState<"codigo" | "foto" | "enviado">("codigo");
   const [code, setCode] = useState("");
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
@@ -633,6 +644,17 @@ export function MobileSendToPc({ onBack }: { onBack: () => void }) {
       setChecking(false);
     }
   }, []);
+
+  // Código llegado en el enlace del QR: se comprueba solo, una vez.
+  const initialCodeRef = useRef(initialCode);
+  useEffect(() => {
+    const value = initialCodeRef.current;
+    initialCodeRef.current = null;
+    if (value) {
+      setCode(value);
+      void validateCode(value);
+    }
+  }, [validateCode]);
 
   // Attaches the camera stream once the <video> is on screen and
   // reads frames until a QR with a pairing code appears. Attaching
@@ -884,7 +906,7 @@ export function MobileSendToPc({ onBack }: { onBack: () => void }) {
                 </label>
                 <input
                   id="codigo-pc"
-                  {...FIELDS.uploadPhotoFromMobile.code}
+                  maxLength={LIMITS.codigo}
                   value={code}
                   onChange={(event) =>
                     setCode(formatTypedCode(event.target.value))

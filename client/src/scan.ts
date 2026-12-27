@@ -23,7 +23,7 @@
 // fills the frame. The detected corners are handed back so the optional
 // interactive crop (CamScanner-style draggable frame) can start from them.
 
-import { bytesToBase64 } from "@hatch/space-sdk/client";
+import { bytesToBase64 } from "./base64";
 import jsQR from "jsqr";
 
 export interface Crop {

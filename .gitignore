@@ -1,10 +1,5 @@
 node_modules/
 dist/
-*.db
-*.db-shm
-*.db-wal
-blobs/
-audits/
+data/
 .env
 *.tsbuildinfo*
-.bun-cache/

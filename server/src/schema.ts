@@ -36,11 +36,9 @@ export const tickets = sqliteTable("tickets", {
   driveError: text("drive_error"),
   driveStartedAt: integer("drive_started_at", { mode: "timestamp_ms" }),
   driveUploadedAt: integer("drive_uploaded_at", { mode: "timestamp_ms" }),
-  // Microsoft OneDrive state, mirroring Drive's. Muse has no OneDrive
-  // connector yet, so this stays '' (or 'error' with the not-connected
-  // message after an attempt); the columns exist so the option is ready
-  // the day a connector appears. Nothing here ever claims an upload
-  // that did not happen.
+  // Microsoft OneDrive state, mirroring Drive's. The OneDrive
+  // connection is not implemented, so this stays ''; the columns exist
+  // so the option is ready the day it is.
   onedriveStatus: text("onedrive_status").notNull().default(""),
   onedriveFileId: text("onedrive_file_id"),
   onedriveUrl: text("onedrive_url"),
@@ -50,7 +48,7 @@ export const tickets = sqliteTable("tickets", {
     mode: "timestamp_ms",
   }),
   // Dropbox state, mirroring Drive's ('' | 'subiendo' | 'subido' |
-  // 'error'). Dropbox is a real Muse connector; until the user connects
+  // 'error'). Until the user connects
   // it, uploads record the honest «sin conectar» error. When connected,
   // the PDF goes to the destination folder the user chose for Dropbox
   // (cloud_settings.dropbox_folder; empty = root).
@@ -79,12 +77,11 @@ export const tickets = sqliteTable("tickets", {
 
 // Where uploads go, chosen by the user in the gear menu («Configuración de
 // la nube»). One row (id 1). Google Drive is the configured default,
-// filing into TicketEscaneados/<año>; Dropbox and Box are real Muse
-// connectors with NO preset folder — the user writes her own destination
+// filing into TicketEscaneados/<año>; Dropbox and Box have
+// NO preset folder — the user writes her own destination
 // folder for each (dropboxFolder/boxFolder, '' = the root, created if
-// missing, no year subfolder imposed); Microsoft OneDrive can be
-// chosen but has no Muse connector yet, so uploads to it report
-// «sin conectar» instead of pretending.
+// missing, no year subfolder imposed); Microsoft OneDrive
+// cannot be chosen until its connection is implemented.
 export const cloudSettings = sqliteTable("cloud_settings", {
   id: integer("id").primaryKey(),
   provider: text("provider", {
@@ -120,4 +117,15 @@ export const photoTransfers = sqliteTable("photo_transfers", {
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
+});
+
+// Tokens OAuth de cada nube conectada desde el engranaje. Dan acceso a la
+// nube del usuario: DATA_DIR debe tratarse como información privada.
+export const cloudTokens = sqliteTable("cloud_tokens", {
+  provider: text("provider", {
+    enum: ["google_drive", "dropbox", "box"],
+  }).primaryKey(),
+  accessToken: text("access_token").notNull(),
+  refreshToken: text("refresh_token"),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 });

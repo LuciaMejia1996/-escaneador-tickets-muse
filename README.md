@@ -1,14 +1,61 @@
 # Escaneador de tickets
 
-App para fotografiar un ticket de compra y convertirlo en un PDF escaneado,
-recto y legible, con un nombre de archivo ordenado. Es un **espacio de Muse**
-(una app construida con el asistente personal Muse): el código es el de la app
-real, pero **no se ejecuta sola fuera de Muse** sin adaptarla, porque usa el
-runtime de espacios de Muse (`@hatch/space-sdk`), su almacenamiento, su modelo
-para leer los datos del ticket y sus conectores de nube.
+Aplicación web para fotografiar un ticket de compra y convertirlo en un PDF
+escaneado, recto y legible, con un nombre de archivo ordenado. Funciona en
+cualquier navegador, en el móvil y en el PC, y se puede instalar en la pantalla
+de inicio.
 
-Este repositorio contiene **solo el código**: no hay tickets, fotos, PDF ni
-datos de ninguna persona.
+Nació como un espacio de Muse; esta versión **no depende de Muse**: usa
+Node.js, React y bibliotecas estándar, y se puede alojar en cualquier sitio.
+
+## Ponerla en marcha
+
+Hace falta [Node.js](https://nodejs.org) 22.12 o posterior.
+
+```bash
+npm ci
+```
+
+```bash
+cp .env.example .env
+```
+
+```bash
+npm run build
+```
+
+```bash
+npm start
+```
+
+Abre <http://localhost:3000>. Sin más configuración ya escanea, lee los datos,
+guarda, busca y descarga, pero **solo desde ese mismo equipo**.
+
+### Usarla desde el móvil
+
+Define `APP_PASSWORD` en `.env` y reinicia. Abre la app en el PC con su
+dirección de red (por ejemplo `http://192.168.1.20:3000`, no `localhost`) y el
+móvil, en la misma wifi, podrá entrar en esa dirección o escaneando el QR de
+«Enviar foto al PC».
+
+Por HTTP los navegadores no dejan que una web use la cámara en directo (escanear
+el QR *desde dentro* de la app) ni instalarla del todo. Fotografiar tickets y
+abrir el QR con la cámara del móvil sí funcionan. Para usarla por internet, ponla
+siempre detrás de HTTPS y define `PUBLIC_URL`.
+
+### Con Docker
+
+```bash
+docker build -t escaneador-tickets .
+```
+
+```bash
+docker run -d -p 3000:3000 -v tickets:/data -e APP_PASSWORD=una-clave-larga escaneador-tickets
+```
+
+Vale cualquier alojamiento que ejecute Node o Docker **con disco persistente**.
+No sirve un alojamiento solo de páginas estáticas (GitHub Pages) ni uno sin
+disco (Vercel, Netlify): los tickets se perderían.
 
 ## Qué hace
 
@@ -29,29 +76,77 @@ datos de ninguna persona.
   buscar.
 - Subida manual a la nube, solo cuando el usuario pulsa: Google Drive
   (carpeta `TicketEscaneados/<año actual>`, creada si no existe), Dropbox o Box
-  (carpeta elegida por el usuario). Microsoft OneDrive aparece anulado porque
-  Muse no tiene conector de OneDrive.
+  (carpeta elegida por el usuario). Microsoft OneDrive aparece como «no
+  disponible todavía».
 - Descarga de todos los tickets en un ZIP, sincronización de los locales con
   la nube y borrado con confirmación.
 - Interfaz en español, blanco y negro, responsive para móvil y PC, con
   accesibilidad WCAG 2.2 nivel AA (teclado completo, foco visible, contraste,
   lector de pantalla, zoom sin bloquear).
 
-## Estructura
+## Configuración
 
-- `client/` — interfaz React + TypeScript. El escaneo (detección del papel,
-  corrección de perspectiva y mejora) está en `client/src/scan.ts`; el QR
-  tributario en `client/src/tax-qr.ts`; el nombre de archivo en
-  `client/src/naming.ts`; el PDF en `client/src/pdf.ts`.
-- `server/src/` — acciones del servidor: lectura de datos del ticket con el
-  modelo, guardado, emparejamiento móvil→PC y subida a la nube
-  (`privileged.ts` usa los conectores de Muse).
-- `drizzle/` — migraciones de la base de datos (SQLite) del espacio.
-- `space.json` — metadatos del espacio de Muse.
+Todo va en variables de entorno; [`.env.example`](.env.example) las explica.
 
-## Notas
+### Lectura de los datos
 
-- `@hatch/space-sdk` y las rutas `/opt/hatch/bin/...` de `server/src/privileged.ts`
-  son del runtime y los conectores de Muse; fuera de Muse habría que
-  sustituirlos por equivalentes propios.
-- Sin licencia: el código se publica para verlo, sin permiso expreso de uso.
+- **Por defecto**, [Tesseract.js](https://github.com/naptha/tesseract.js) en tu
+  servidor: gratis, sin claves y sin enviar la foto a nadie. Con tickets
+  arrugados, borrosos o con logotipos raros falla más, así que toca revisar.
+- **Con `ANTHROPIC_API_KEY`**, la foto del ticket se envía a la API de Claude,
+  que acierta más. Tiene un coste por ticket. Si falla, se usa Tesseract.
+
+El QR tributario se lee siempre en el navegador y manda sobre ambas.
+
+### Conectar las nubes
+
+Cada nube pide registrar una vez una aplicación propia (gratis), copiar su
+identificador y su secreto a `.env` y reiniciar. Después se conecta desde el
+engranaje de la app. La URI de redirección es la dirección de tu app más:
+
+| Nube | Dónde se crea | URI de redirección | Permisos |
+|---|---|---|---|
+| Google Drive | [console.cloud.google.com](https://console.cloud.google.com/apis/credentials): activa «Google Drive API» y crea un cliente OAuth de tipo «Aplicación web» | `/oauth/google_drive/callback` | `drive.file` |
+| Dropbox | [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps): «Scoped access», «Full Dropbox» | `/oauth/dropbox/callback` | `files.content.write`, `files.metadata.read` |
+| Box | [app.box.com/developers/console](https://app.box.com/developers/console): «Custom App», OAuth 2.0 | `/oauth/box/callback` | Leer y escribir ficheros |
+
+Google solo admite `http://` para `localhost`; para cualquier otra dirección
+exige HTTPS. Mientras la aplicación de Google esté «en pruebas», la conexión
+caduca a los 7 días: publícala para que dure.
+
+Con `drive.file` la app solo ve lo que ella misma crea. Si ya tenías una carpeta
+`TicketEscaneados` hecha desde Muse, no la verá y creará otra con el mismo nombre.
+
+## Datos y privacidad
+
+Todo se guarda en `DATA_DIR` (`data/`): la base de datos, los PDF, las imágenes
+y los permisos de las nubes. Haz copia de esa carpeta y no la compartas. Hay una
+sola contraseña y una sola colección de tickets: no es una app multiusuario.
+
+## Desarrollo
+
+`npm run dev` arranca el servidor y Vite en <http://localhost:5173>.
+`npm test` y `npm run typecheck` comprueban el código.
+
+- `client/` — interfaz React + TypeScript + Tailwind, compilada con Vite. El
+  escaneo (detección del papel, perspectiva y mejora) está en `src/scan.ts`; el
+  QR tributario en `src/tax-qr.ts`; el nombre de archivo en `src/naming.ts`; el
+  PDF en `src/pdf.ts`.
+- `server/src/` — servidor Hono: `app.ts` (rutas y sesión), `actions.ts`
+  (acciones), `reader.ts` y `ticket-text.ts` (lectura), `cloud.ts` (nubes),
+  `db.ts` y `blobs.ts` (almacenamiento).
+- `drizzle/` — migraciones de la base de datos SQLite, aplicadas al arrancar.
+
+| En Muse | Ahora |
+|---|---|
+| `@hatch/space-sdk` (acciones) | Hono + zod |
+| Base de datos y blobs de Muse | SQLite (better-sqlite3) y ficheros |
+| Modelo de Muse | Tesseract.js, o la API de Claude |
+| Conectores de nube | API oficiales con OAuth 2.0 |
+| Cuenta de Muse | Contraseña y cookie de sesión |
+| Visor de PDF del SDK | PDF.js |
+| Bun | Node.js, Vite y esbuild |
+
+## Licencia
+
+Consulta [LICENSE](LICENSE).

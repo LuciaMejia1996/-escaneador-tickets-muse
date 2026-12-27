@@ -10,15 +10,9 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  SafeAreaTopScrim,
-  bytesToBase64,
-  setFailureNoticeText,
-} from "@hatch/space-sdk/client";
-import { PdfViewer } from "@hatch/space-sdk/pdf";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
+import { LIMITS } from "../../server/src/limits";
 import { api, type ApiResponse } from "./api";
+import { bytesToBase64 } from "./base64";
 import {
   FRAME_CORNERS,
   applyManualCrop,
@@ -42,20 +36,15 @@ import {
   tidyEmpresa,
 } from "./naming";
 import { buildPdfFromJpeg } from "./pdf";
+import { PdfViewer } from "./pdf-viewer";
 import { buildZip } from "./zip";
-import { MobileSendToPc, PcQrCard } from "./photo-transfer";
+import { MobileSendToPc, PcQrCard, pairingCodeFromUrl } from "./photo-transfer";
 import { PhotoPickButton } from "./photo-pick";
 import { StatusBanner, type BannerTone } from "./banner";
 import { useFocusTrap } from "./modal-focus";
 import { findTaxQr, normalizeNif, type TaxQrData } from "./tax-qr";
 
-setFailureNoticeText(
-  () => "Algo ha fallado. Inténtalo otra vez, por favor.",
-);
-
-const FIELDS = actionFields<typeof Actions>();
-
-type Ticket = ApiResponse<typeof api, "listTickets">["tickets"][number];
+type Ticket = ApiResponse<"listTickets">["tickets"][number];
 type View = "inicio" | "revision" | "guardado" | "enviar";
 
 interface Fields {
@@ -162,15 +151,15 @@ type CloudProvider =
   | "microsoft_onedrive"
   | "dropbox"
   | "box";
+type ConnectableProvider = Exclude<CloudProvider, "microsoft_onedrive">;
 
 // Destination metadata. Only Drive has a preset folder
 // (TicketEscaneados/<año actual>, configured as the user has it); Dropbox
 // and Box have none — the user writes her own destination folder for
 // each in the gear menu (empty = root), but only once that connector
 // is connected: while it is not, its card shows no folder at all and
-// offers «Conectar …» instead, linking to that connector's Muse
-// connection page in a new tab. OneDrive likewise has no preset
-// folder and no Muse connector yet, so it has no connection page.
+// offers «Conectar …» instead, which starts that cloud's OAuth sign-in
+// in a new tab (server/src/app.ts). OneDrive has no connection yet.
 const CLOUD_META: Record<
   CloudProvider,
   {
@@ -184,19 +173,19 @@ const CLOUD_META: Record<
     shortName: "Drive",
     fullName: "Google Drive",
     hasFolder: true,
-    connectUrl: "https://agent.meta.ai/connectors/connect/google_drive",
+    connectUrl: "/oauth/google_drive/start",
   },
   dropbox: {
     shortName: "Dropbox",
     fullName: "Dropbox",
     hasFolder: false,
-    connectUrl: "https://agent.meta.ai/connectors/connect/dropbox",
+    connectUrl: "/oauth/dropbox/start",
   },
   box: {
     shortName: "Box",
     fullName: "Box",
     hasFolder: false,
-    connectUrl: "https://agent.meta.ai/connectors/connect/box",
+    connectUrl: "/oauth/box/start",
   },
   microsoft_onedrive: {
     shortName: "OneDrive",
@@ -301,8 +290,8 @@ function cloudDestinationHint(
 // (the user's request) and always says «Subir a la nube»: pressing it
 // deploys a menu with the available destinations (Google Drive,
 // Dropbox and Box, plus Microsoft OneDrive anulado: visible, dimmed
-// and impossible to choose, with its «Conector no existente todavía»
-// notice, until Muse has the connector), each with its real state
+// and impossible to choose, with its «No disponible todavía»
+// notice, until it is implemented), each with its real state
 // (conectado / sin conectar). Choosing a connected destination uploads
 // this ticket there with that destination's configuration; choosing one
 // that is not connected warns in red without losing the ticket. The
@@ -571,7 +560,7 @@ function CloudUpload({
                   localError?.provider === provider;
                 // Microsoft OneDrive está anulado (the user's request):
                 // visible but dimmed and impossible to choose until
-                // Muse has its connector.
+                // its connection is implemented.
                 const disabled = provider === "microsoft_onedrive";
                 return (
                   <button
@@ -580,7 +569,7 @@ function CloudUpload({
                     disabled={disabled}
                     className={`flex min-h-16 w-full min-w-0 items-center gap-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-white ${
                       // Anulado pero legible: solo un poco atenuado,
-                      // para que «Conector no existente todavía» se
+                      // para que «No disponible todavía» se
                       // lea con contraste suficiente.
                       disabled ? "cursor-not-allowed opacity-80" : ""
                     }`}
@@ -608,7 +597,7 @@ function CloudUpload({
                       )}
                       {provider === "microsoft_onedrive" && (
                         <span className="mt-0.5 block text-xs font-semibold text-[var(--dim)]">
-                          Conector no existente todavía
+                          No disponible todavía
                         </span>
                       )}
                       {failedBefore && (
@@ -655,7 +644,7 @@ function CloudUpload({
 // connection state. A connector that is not connected (Dropbox, Box,
 // or Google Drive if it ever were) shows no folder at all — neither
 // «Carpeta de destino»/«Guardar carpeta» nor Drive's preset folder —
-// and pressing it takes the user to that connector's Muse connection
+// and pressing it takes the user to that cloud's permission
 // page in a new tab («Conectar Dropbox», «Conectar Box», «Conectar
 // Google Drive»); it cannot be chosen as destination until it is
 // connected. On returning, the connection state is re-checked (when
@@ -665,7 +654,7 @@ function CloudUpload({
 // folder and its «Usar …» button. Microsoft OneDrive está anulado:
 // it shows only its name, «Sin conectar» and the «Conector no
 // existente todavía» notice, dimmed, with its button disabled — it
-// cannot be chosen until Muse has the connector, and it has no
+// cannot be chosen until its connection is implemented, and it has no
 // preset folder. Choosing a connected destination saves the choice;
 // trying to upload to one that is not connected warns in red without
 // losing the ticket or touching the others. At the end of the panel, in order:
@@ -760,6 +749,9 @@ function CloudSettingsPanel({
   connectionsLoading,
   refreshingConnections,
   onRefreshConnections,
+  onDisconnect,
+  disconnecting,
+  passwordProtected,
   folders,
   saving,
   savingFolder,
@@ -790,6 +782,9 @@ function CloudSettingsPanel({
   connectionsLoading: boolean;
   refreshingConnections: boolean;
   onRefreshConnections: () => void;
+  onDisconnect: (provider: ConnectableProvider) => void;
+  disconnecting: boolean;
+  passwordProtected: boolean;
   folders: { dropbox: string; box: string };
   saving: boolean;
   savingFolder: "dropbox" | "box" | null;
@@ -955,11 +950,11 @@ function CloudSettingsPanel({
             const selected = provider === option.id;
             // Microsoft OneDrive está anulado (the user's request):
             // visible but dimmed, and its button cannot choose it
-            // until Muse has the connector.
+            // until its connection is implemented.
             const disabled = option.id === "microsoft_onedrive";
             // A real connector that is not connected yet: no folder
-            // on its card, and pressing it goes to its Muse
-            // connection page instead of choosing it as destination.
+            // on its card, and pressing it goes to its permission
+            // page instead of choosing it as destination.
             const connectUrl = CLOUD_META[option.id].connectUrl;
             const notConnected =
               !disabled && !connectionsLoading && !option.connected;
@@ -968,7 +963,7 @@ function CloudSettingsPanel({
                 key={option.id}
                 aria-label={
                   disabled
-                    ? `${option.name}, no disponible: conector no existente todavía`
+                    ? `${option.name}, no disponible todavía`
                     : option.name
                 }
                 className={`rounded-3xl bg-[var(--surface)] p-4 ${
@@ -1029,14 +1024,14 @@ function CloudSettingsPanel({
                   )}
                 {option.id === "microsoft_onedrive" && (
                   <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
-                    Conector no existente todavía
+                    No disponible todavía
                   </p>
                 )}
                 {notConnected && connectUrl ? (
                   <>
                     <p className="mt-2 text-sm text-[var(--dim)]">
                       Todavía no está conectado. Pulsa «Conectar{" "}
-                      {option.name}» para configurarlo en Muse; al
+                      {option.name}» para darle permiso con tu cuenta; al
                       volver se comprobará aquí y entonces aparecerá
                       su carpeta y podrás usarlo como destino.
                     </p>
@@ -1049,7 +1044,7 @@ function CloudSettingsPanel({
                       Conectar {option.name}
                       <span className="sr-only">
                         {" "}
-                        en Muse (se abre en una pestaña nueva)
+                        (se abre en una pestaña nueva)
                       </span>
                     </a>
                     <button
@@ -1084,7 +1079,7 @@ function CloudSettingsPanel({
                     aria-busy={saving || undefined}
                     aria-label={
                       disabled
-                        ? `Usar ${option.name}: no disponible, conector no existente todavía`
+                        ? `Usar ${option.name}: no disponible todavía`
                         : undefined
                     }
                     className={
@@ -1115,6 +1110,23 @@ function CloudSettingsPanel({
                     )}
                   </button>
                 )}
+                {option.connected && option.id !== "microsoft_onedrive" && (
+                  <button
+                    type="button"
+                    aria-disabled={disconnecting || undefined}
+                    className="mt-2 w-full rounded-full px-4 text-sm font-semibold text-[var(--dim)] underline"
+                    onClick={() => {
+                      if (
+                        !disconnecting &&
+                        option.id !== "microsoft_onedrive"
+                      ) {
+                        onDisconnect(option.id);
+                      }
+                    }}
+                  >
+                    Desconectar {option.name}
+                  </button>
+                )}
               </section>
             );
           })}
@@ -1129,7 +1141,7 @@ function CloudSettingsPanel({
               onClose={() => setDismissedNotConnected(provider)}
             >
               {provider === "microsoft_onedrive"
-                ? "Microsoft OneDrive está anulado hasta que Muse tenga su conector, así que no se puede elegir: elige otro destino de arriba. Tus tickets seguirán guardados en la app, y los que ya están en la nube no se tocan."
+                ? "Microsoft OneDrive todavía no está disponible, así que no se puede elegir: elige otro destino de arriba. Tus tickets seguirán guardados en la app, y los que ya están en la nube no se tocan."
                 : `${CLOUD_META[provider].fullName} está elegido pero no está conectado, así que las subidas no podrán hacerse hasta que lo conectes con el botón «Conectar ${CLOUD_META[provider].fullName}» de su tarjeta. Tus tickets seguirán guardados en la app, y los que ya están en la nube no se tocan.`}
             </AlertBanner>
           )}
@@ -1265,6 +1277,13 @@ function CloudSettingsPanel({
                 uploadingTicketCount === 1 ? "borrará" : "borrarán"
               }.`}
           </p>
+          {passwordProtected && (
+            <form method="post" action="/logout" className="mt-5">
+              <button className="min-h-12 w-full rounded-full border-2 border-[var(--border)] bg-[var(--surface)] px-4 font-bold text-white">
+                Cerrar sesión
+              </button>
+            </form>
+          )}
         </div>
       </div>
     </div>
@@ -1476,7 +1495,7 @@ function SyncCloudMenu({
                   >
                     Ahora mismo no hay ninguna nube conectada, así que
                     no se puede sincronizar. Conecta Google Drive,
-                    Dropbox o Box en Muse y vuelve a intentarlo; tus
+                    Dropbox o Box en Configuración y vuelve a intentarlo; tus
                     tickets seguirán guardados en la app.
                   </AlertBanner>
                 )}
@@ -1518,8 +1537,8 @@ function SyncCloudMenu({
                     );
                   })}
                   {/* Microsoft OneDrive está anulado: visible pero
-                      imposible de elegir hasta que Muse tenga su
-                      conector, igual que en el resto de la app. */}
+                      imposible de elegir hasta que exista su
+                      conexión, igual que en el resto de la app. */}
                   <button
                     type="button"
                     disabled
@@ -1530,7 +1549,7 @@ function SyncCloudMenu({
                         Microsoft OneDrive
                       </span>
                       <span className="mt-0.5 block text-xs font-semibold text-[var(--dim)]">
-                        Conector no existente todavía
+                        No disponible todavía
                       </span>
                     </span>
                     <span className="shrink-0 rounded-full bg-[var(--error-bg)] px-2.5 py-0.5 text-xs font-bold text-[var(--error)]">
@@ -2118,7 +2137,12 @@ export function App() {
   const [showCloudSettings, setShowCloudSettings] = useState(false);
   const [cloudSettingsError, setCloudSettingsError] = useState("");
 
-  const [view, setView] = useState<View>("inicio");
+  // «/?codigo=XXXX-XXXX»: el móvil ha abierto el QR del PC con su cámara.
+  const [pairingCode, setPairingCode] = useState(pairingCodeFromUrl);
+  const [view, setView] = useState<View>(pairingCode ? "enviar" : "inicio");
+  useEffect(() => {
+    if (pairingCode) history.replaceState(null, "", location.pathname);
+  }, [pairingCode]);
   const firstViewRef = useRef(true);
   useEffect(() => {
     if (firstViewRef.current) {
@@ -2677,36 +2701,17 @@ export function App() {
 
   // Cloud upload: only on the user's choice in the «Subir a la nube» menu,
   // never automatic on save, to the destination she picks there (the
-  // gear configuration is left untouched). The saved PDF is fetched
-  // here and passed to the action, which uploads it to
-  // TicketEscaneados/<current year> on Drive, or to the user's chosen
-  // destination folder on Dropbox/Box (root when empty), and stores the
-  // result on the ticket; the list also polls while a ticket is
-  // «subiendo» in case she leaves and comes back mid-upload. OneDrive
-  // has no Muse connector yet, and Dropbox/Box may be disconnected:
-  // then the action records the honest «sin conectar» error (red sign)
-  // and uploads nothing, without losing the ticket.
+  // gear configuration is left untouched). The server uploads the saved
+  // PDF and stores the result on the ticket; the list also polls while a
+  // ticket is «subiendo» in case she leaves and comes back mid-upload.
   // One ticket to one destination, shared by the per-ticket «Subir a
   // la nube» menu and by «Sincronizar local con la nube» (which runs
   // it for every local ticket, one after another).
   async function uploadTicketPdf(ticket: Ticket, provider: CloudProvider) {
     if (provider === "microsoft_onedrive") {
-      // Its response has no alreadyExisted (nothing can exist there
-      // yet); normalise so callers see one shape for every provider.
-      const result = await api.uploadTicketToOneDrive({ id: ticket.id });
-      return { ...result, alreadyExisted: false };
+      throw new Error("OneDrive no está disponible");
     }
-    const response = await fetch(ticket.pdfUrl);
-    if (!response.ok) throw new Error("No se ha podido leer el PDF");
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const pdfBase64 = bytesToBase64(bytes);
-    if (provider === "dropbox") {
-      return api.uploadTicketToDropbox({ id: ticket.id, pdfBase64 });
-    }
-    if (provider === "box") {
-      return api.uploadTicketToBox({ id: ticket.id, pdfBase64 });
-    }
-    return api.uploadTicketToDrive({ id: ticket.id, pdfBase64 });
+    return api.uploadTicket({ id: ticket.id, provider });
   }
 
   const cloudUpload = useMutation({
@@ -2971,7 +2976,7 @@ export function App() {
     onSuccess: (result) => {
       if (!result.ok) {
         setCloudSettingsError(
-          "Microsoft OneDrive está anulado hasta que Muse tenga su conector: elige otro destino.",
+          "Microsoft OneDrive todavía no está disponible: elige otro destino.",
         );
       }
       void queryClient.invalidateQueries({ queryKey: ["cloud-settings"] });
@@ -2980,6 +2985,17 @@ export function App() {
       setCloudSettingsError(
         "No se ha podido guardar la elección. Inténtalo otra vez.",
       );
+    },
+  });
+
+  const disconnectCloud = useMutation({
+    mutationFn: (provider: ConnectableProvider) =>
+      api.disconnectCloud({ provider }),
+    onMutate: () => setCloudSettingsError(""),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: ["cloud-settings"] }),
+    onError: () => {
+      setCloudSettingsError("No se ha podido desconectar. Inténtalo otra vez.");
     },
   });
 
@@ -3219,7 +3235,11 @@ export function App() {
 
   return (
     <div className="min-h-screen overflow-x-clip bg-[var(--bg)] text-[var(--text)]">
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
+      {/* Tapa la zona de la muesca o la barra de estado al desplazar. */}
+      <div
+        aria-hidden="true"
+        className="fixed inset-x-0 top-0 z-40 h-[env(safe-area-inset-top)] bg-[var(--bg)]"
+      />
       <a
         href="#contenido"
         className="sr-only focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-[80] focus:rounded-full focus:bg-[var(--accent)] focus:px-5 focus:py-3 focus:font-bold focus:text-[var(--on-accent)]"
@@ -3642,7 +3662,13 @@ export function App() {
         )}
 
         {view === "enviar" && !isDesktop && (
-          <MobileSendToPc onBack={() => setView("inicio")} />
+          <MobileSendToPc
+            initialCode={pairingCode}
+            onBack={() => {
+              setPairingCode(null);
+              setView("inicio");
+            }}
+          />
         )}
 
         {/* En PC la foto va en una columna más estrecha que los datos
@@ -3801,7 +3827,7 @@ export function App() {
                   </label>
                   <input
                     id="nif"
-                    {...FIELDS.saveTicket.nif}
+                    maxLength={LIMITS.nif}
                     value={fields.nif}
                     onChange={(e) => {
                       setFields((f) => ({
@@ -3832,7 +3858,7 @@ export function App() {
                   </label>
                   <input
                     id="empresa"
-                    {...FIELDS.saveTicket.empresa}
+                    maxLength={LIMITS.empresa}
                     value={fields.empresa}
                     onChange={(e) =>
                       setFields((f) => ({ ...f, empresa: e.target.value }))
@@ -3857,7 +3883,7 @@ export function App() {
                   </label>
                   <input
                     id="tipo"
-                    {...FIELDS.saveTicket.tipo}
+                    maxLength={LIMITS.tipo}
                     list="tipos"
                     value={fields.tipo}
                     onChange={(e) =>
@@ -3921,7 +3947,7 @@ export function App() {
                   </label>
                   <input
                     id="numero"
-                    {...FIELDS.saveTicket.numero}
+                    maxLength={LIMITS.numero}
                     value={fields.numero}
                     onChange={(e) =>
                       setFields((f) => ({ ...f, numero: e.target.value }))
@@ -3936,7 +3962,7 @@ export function App() {
                   </label>
                   <input
                     id="total"
-                    {...FIELDS.saveTicket.total}
+                    maxLength={LIMITS.total}
                     value={fields.total}
                     onChange={(e) =>
                       setFields((f) => ({ ...f, total: e.target.value }))
@@ -3953,7 +3979,7 @@ export function App() {
                 </label>
                 <input
                   id="nombre-pdf"
-                  {...FIELDS.saveTicket.filename}
+                  maxLength={LIMITS.filename}
                   value={filename}
                   onChange={(e) => {
                     setFilenameOverride(e.target.value);
@@ -4157,6 +4183,9 @@ export function App() {
           connectionsLoading={cloudQuery.isPending}
           refreshingConnections={cloudQuery.isFetching}
           onRefreshConnections={() => void cloudQuery.refetch()}
+          onDisconnect={(provider) => disconnectCloud.mutate(provider)}
+          disconnecting={disconnectCloud.isPending}
+          passwordProtected={cloudQuery.data?.passwordProtected ?? false}
           folders={cloudFolders}
           saving={setCloudProvider.isPending}
           savingFolder={
@@ -4405,17 +4434,6 @@ export function App() {
               <PdfViewer
                 src={viewerTicket.pdfUrl}
                 ariaLabel={`Vista del PDF ${viewerTicket.filename}`}
-                labels={{
-                  loading: "Cargando el PDF…",
-                  loadError: "No se ha podido abrir el PDF.",
-                  pageError: "No se ha podido mostrar esta página.",
-                  previousPage: "Página anterior",
-                  nextPage: "Página siguiente",
-                  pageIndicator: (page, total) => `Página ${page} de ${total}`,
-                  navigationAriaLabel: "Navegación de páginas del PDF",
-                  pageAriaLabel: (page, total) =>
-                    `Página ${page} de ${total} del ticket`,
-                }}
               />
             </div>
             <a
