@@ -258,3 +258,19 @@
     text-align: left;
   }
 }
+
+/* El campo no puede enseñar su anillo de foco dentro de la caja. */
+.caja-fecha:focus-within {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.caja-fecha input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+/* Solo iPhone y iPad: Fecha arriba y Hora debajo, cada una en su fila. */
+@supports (-webkit-touch-callout: none) {
+  .ipad-fila-entera {
+    grid-column: 1 / -1;
+  }
+}

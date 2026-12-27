@@ -353,6 +353,14 @@ app.get("/oauth/:provider/callback", async (c) => {
 
 // --- Interfaz compilada ----------------------------------------------------
 
+// La página se comprueba siempre: sin esto Safari puede seguir enseñando
+// una versión anterior después de publicar otra.
+app.use(async (c, next) => {
+  await next();
+  if (c.res.headers.get("Content-Type")?.startsWith("text/html")) {
+    c.header("Cache-Control", "no-cache");
+  }
+});
 app.use(serveStatic({ root: "dist/client" }));
 
 app.onError((error, c) => {
