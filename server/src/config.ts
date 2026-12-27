@@ -69,10 +69,6 @@ export const config = {
       clientId: env("DROPBOX_CLIENT_ID"),
       clientSecret: env("DROPBOX_CLIENT_SECRET"),
     },
-    microsoft_onedrive: {
-      clientId: env("MICROSOFT_CLIENT_ID"),
-      clientSecret: env("MICROSOFT_CLIENT_SECRET"),
-    },
   },
 };
 

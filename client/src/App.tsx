@@ -146,15 +146,15 @@ const ICONS = {
   ],
 };
 
-type CloudProvider = "google_drive" | "dropbox" | "microsoft_onedrive";
+type CloudProvider = "google_drive" | "dropbox";
 // Nubes cuya carpeta de destino escribe el usuario ('' = la raíz).
 type FolderProvider = Exclude<CloudProvider, "google_drive">;
 type CloudFolders = Record<FolderProvider, string>;
 
 // Destination metadata. Only Drive has a preset folder
 // (TicketEscaneados/<año actual>, configured as the user has it); Dropbox
-// and OneDrive have none — the user writes her own destination folder for
-// each in the gear menu (empty = root), but only once that connector
+// has none — the user writes her own destination folder for
+// it in the gear menu (empty = root), but only once that connector
 // is connected: while it is not, its card shows no folder at all and
 // offers «Conectar …» instead, which starts that cloud's OAuth sign-in
 // in a new tab (server/src/app.ts).
@@ -179,17 +179,10 @@ const CLOUD_META: Record<
     hasFolder: false,
     connectUrl: "/oauth/dropbox/start",
   },
-  microsoft_onedrive: {
-    shortName: "OneDrive",
-    fullName: "Microsoft OneDrive",
-    hasFolder: false,
-    connectUrl: "/oauth/microsoft_onedrive/start",
-  },
 };
 const CLOUD_PROVIDERS: CloudProvider[] = [
   "google_drive",
   "dropbox",
-  "microsoft_onedrive",
 ];
 
 function cloudState(ticket: Ticket, provider: CloudProvider) {
@@ -207,13 +200,6 @@ function cloudState(ticket: Ticket, provider: CloudProvider) {
         url: ticket.dropboxUrl,
         error: ticket.dropboxError,
         uploadedAt: ticket.dropboxUploadedAt,
-      };
-    case "microsoft_onedrive":
-      return {
-        status: ticket.onedriveStatus,
-        url: ticket.onedriveUrl,
-        error: ticket.onedriveError,
-        uploadedAt: ticket.onedriveUploadedAt,
       };
   }
 }
@@ -260,8 +246,8 @@ const TOOL_BUTTON_CLASS =
 const AlertBanner = StatusBanner;
 
 // Where an upload to each destination lands, in words for the menu:
-// Drive keeps its preset TicketEscaneados/<año actual>; Dropbox/OneDrive
-// use the destination folder the user wrote in the gear menu (root when empty).
+// Drive keeps its preset TicketEscaneados/<año actual>; Dropbox
+// uses the destination folder the user wrote in the gear menu (root when empty).
 function cloudDestinationHint(
   provider: CloudProvider,
   folders: CloudFolders,
@@ -273,24 +259,20 @@ function cloudDestinationHint(
       return folders.dropbox
         ? `Carpeta: ${folders.dropbox}`
         : "Raíz de Dropbox";
-    case "microsoft_onedrive":
-      return folders.microsoft_onedrive
-        ? `Carpeta: ${folders.microsoft_onedrive}`
-        : "Raíz de OneDrive";
   }
 }
 
 // The cloud button sits right above «Descargar» on every saved ticket
 // (the user's request) and always says «Subir a la nube»: pressing it
 // deploys a menu with the available destinations (Google Drive,
-// Dropbox and Microsoft OneDrive), each with its real state
+// and Dropbox), each with its real state
 // (conectado / sin conectar). Choosing a connected destination uploads
 // this ticket there with that destination's configuration; choosing one
 // that is not connected warns in red without losing the ticket. The
 // menu choice is per ticket and never changes the gear configuration
 // (the gear's chosen destination is only marked «Elegido» in the menu).
 // Uploads only ever run on her choice. A ticket already in a cloud
-// keeps its «En Drive»/«En Dropbox»/«En OneDrive» link as it was, and a
+// keeps its «En Drive»/«En Dropbox» link as it was, and a
 // failed upload keeps «Reintentar subida», which reopens the menu so
 // she can retry the same destination or pick another.
 //
@@ -317,7 +299,7 @@ function CloudUpload({
   // but never overwritten by a menu choice.
   gearProvider: CloudProvider;
   connected: Record<CloudProvider, boolean>;
-  // the user's chosen folders for Dropbox/OneDrive ('' = root).
+  // the user's chosen folder for Dropbox ('' = root).
   folders: CloudFolders;
   startingProvider: CloudProvider | null;
   localError: { provider: CloudProvider; message: string } | null;
@@ -373,8 +355,8 @@ function CloudUpload({
   }, [uploading]);
 
   // Already in a cloud (whichever destination the menu chose last time):
-  // the button stays as its link there, «En Drive»/«En Dropbox»/«En
-  // OneDrive», one line, normal size like «Descargar» (the user's request).
+  // the button stays as its link there, «En Drive»/«En
+  // Dropbox», one line, normal size like «Descargar» (the user's request).
   // The most recent upload wins; the gear destination breaks ties.
   const uploadedProvider =
     CLOUD_PROVIDERS.filter(
@@ -612,7 +594,7 @@ function CloudUpload({
 
 // Gear menu («Configuración»): where uploads go. Google Drive
 // is configured exactly as the user has it and is the default destination
-// (TicketEscaneados/<año actual>). Dropbox and OneDrive have no preset
+// (TicketEscaneados/<año actual>). Dropbox has no preset
 // folder and no conditional text: the user decides where her tickets go
 // with an editable «Carpeta de destino» field on each card (empty by
 // default = that cloud's root, created if missing, no year subfolder
@@ -620,7 +602,7 @@ function CloudUpload({
 // connection state. A connector that is not connected shows no folder at all — neither
 // «Carpeta de destino»/«Guardar carpeta» nor Drive's preset folder —
 // and pressing it takes the user to that cloud's permission
-// page in a new tab («Conectar Dropbox», «Conectar Microsoft OneDrive», «Conectar
+// page in a new tab («Conectar Dropbox», «Conectar
 // Google Drive»); it cannot be chosen as destination until it is
 // connected. On returning, the connection state is re-checked (when
 // the panel opens, when the window regains focus or becomes visible
@@ -853,13 +835,6 @@ function CloudSettingsPanel({
       description: null,
       folderField: { placeholder: "Mis tickets" },
     },
-    {
-      id: "microsoft_onedrive",
-      name: "Microsoft OneDrive",
-      connected: connected.microsoft_onedrive,
-      description: null,
-      folderField: { placeholder: "Documentos/Tickets" },
-    },
   ];
 
   return (
@@ -949,7 +924,7 @@ function CloudSettingsPanel({
                 </div>
                 {/* The folder only appears once the connector is
                     connected: Drive's preset folder and description,
-                    and Dropbox/OneDrive's «Carpeta de destino» field with
+                    and Dropbox's «Carpeta de destino» field with
                     its «Guardar carpeta» button. */}
                 {option.connected && CLOUD_META[option.id].hasFolder && (
                   <p className="mt-2 flex items-center gap-2 font-mono text-sm break-all text-[var(--dim)]">
@@ -1425,8 +1400,8 @@ function SyncCloudMenu({
                     onClose={() => setDismissedNoneConnected(true)}
                   >
                     Ahora mismo no hay ninguna nube conectada, así que
-                    no se puede sincronizar. Conecta Google Drive,
-                    Dropbox u OneDrive en Configuración y vuelve a intentarlo; tus
+                    no se puede sincronizar. Conecta Google Drive
+                    o Dropbox en Configuración y vuelve a intentarlo; tus
                     tickets seguirán en la app hasta que caduquen, a las 12
                     horas.
                   </AlertBanner>
@@ -2015,7 +1990,7 @@ export function App() {
     queryKey: ["tickets"],
     queryFn: () => api.listTickets({}),
     // While a cloud upload is in flight, keep checking so «Subiendo…»
-    // turns into «En Drive/Dropbox/OneDrive» (or the error) without reloading.
+    // turns into «En Drive/Dropbox» (or the error) without reloading.
     refetchInterval: (query) =>
       query.state.data?.tickets.some((t) =>
         CLOUD_PROVIDERS.some(
@@ -2046,12 +2021,10 @@ export function App() {
   const cloudConnected: Record<CloudProvider, boolean> = {
     google_drive: cloudQuery.data?.googleDriveConnected ?? false,
     dropbox: cloudQuery.data?.dropboxConnected ?? false,
-    microsoft_onedrive: cloudQuery.data?.microsoftOneDriveConnected ?? false,
   };
-  // the user's chosen destination folders for Dropbox/OneDrive ('' = root).
+  // the user's chosen destination folder for Dropbox ('' = root).
   const cloudFolders = {
     dropbox: cloudQuery.data?.dropboxFolder ?? "",
-    microsoft_onedrive: cloudQuery.data?.onedriveFolder ?? "",
   };
   const [showCloudSettings, setShowCloudSettings] = useState(false);
   const [cloudSettingsError, setCloudSettingsError] = useState("");
@@ -3012,7 +2985,7 @@ export function App() {
   }, [confirmDeleteId, confirmDeleteAllLocal]);
 
   // The just-saved screen follows the live row, so a cloud upload started
-  // there shows «Subiendo…» → «En Drive/Dropbox/OneDrive» without leaving the screen.
+  // there shows «Subiendo…» → «En Drive/Dropbox» without leaving the screen.
   const savedTicketLive = savedTicket
     ? (tickets.find((t) => t.id === savedTicket.id) ?? savedTicket)
     : null;
@@ -3080,8 +3053,8 @@ export function App() {
 
   // Two categories (the user's request): tickets still only saved locally
   // on top, and below «Tickets en la nube» with the ones already
-  // uploaded to any destination (Drive, Dropbox or
-  // OneDrive). Uploading one moves it from the first to the
+  // uploaded to any destination (Drive or
+  // Dropbox). Uploading one moves it from the first to the
   // second; one still uploading or with a failed upload stays local
   // until it is really in a cloud. Switching destination never moves
   // a ticket back. The search filters both.
@@ -3160,7 +3133,7 @@ export function App() {
         className="mx-auto w-full max-w-[1100px] min-w-0 px-4 pb-10 sm:px-6"
       >
         {/* Gear in the corner: opens «Configuración» to choose
-            Google Drive, Dropbox or Microsoft OneDrive as destination. */}
+            Google Drive or Dropbox as destination. */}
         <div className="flex justify-end pt-3">
           <button
             type="button"
@@ -4192,7 +4165,7 @@ export function App() {
               solo en esta app, con su PDF e imagen. No se{" "}
               {deletableLocalCount === 1 ? "podrá" : "podrán"} recuperar.
               Los tickets ya subidos a la nube no se tocan: seguirán en
-              Drive, Dropbox u OneDrive y en «Tickets en la nube».
+              Drive o Dropbox y en «Tickets en la nube».
               {uploadingLocalCount > 0 &&
                 ` ${uploadingLocalCount} ${
                   uploadingLocalCount === 1

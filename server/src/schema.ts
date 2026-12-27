@@ -36,17 +36,6 @@ export const tickets = sqliteTable("tickets", {
   driveError: text("drive_error"),
   driveStartedAt: integer("drive_started_at", { mode: "timestamp_ms" }),
   driveUploadedAt: integer("drive_uploaded_at", { mode: "timestamp_ms" }),
-  // Microsoft OneDrive state, mirroring Drive's; destination is the
-  // user's chosen folder (cloud_settings.onedrive_folder; empty = root).
-  onedriveStatus: text("onedrive_status").notNull().default(""),
-  onedriveFileId: text("onedrive_file_id"),
-  onedriveUrl: text("onedrive_url"),
-  onedriveFolder: text("onedrive_folder"),
-  onedriveError: text("onedrive_error"),
-  onedriveStartedAt: integer("onedrive_started_at", { mode: "timestamp_ms" }),
-  onedriveUploadedAt: integer("onedrive_uploaded_at", {
-    mode: "timestamp_ms",
-  }),
   // Dropbox state, mirroring Drive's ('' | 'subiendo' | 'subido' |
   // 'error'). Until the user connects
   // it, uploads record the honest «sin conectar» error. When connected,
@@ -68,19 +57,18 @@ export const tickets = sqliteTable("tickets", {
 
 // Where uploads go, chosen by the user in the gear menu. One row (id 1).
 // Google Drive is the default, filing into TicketEscaneados/<año>;
-// Dropbox and OneDrive have NO preset folder: the user writes her own
+// Dropbox has NO preset folder: the user writes her own
 // ('' = the root, created if missing, no year subfolder imposed).
 export const cloudSettings = sqliteTable("cloud_settings", {
   id: integer("id").primaryKey(),
   provider: text("provider", {
-    enum: ["google_drive", "dropbox", "microsoft_onedrive"],
+    enum: ["google_drive", "dropbox"],
   })
     .notNull()
     .default("google_drive"),
   // User-chosen destination folders, e.g. "Mis tickets" or
   // "Documentos/Tickets"; empty means the cloud's root.
   dropboxFolder: text("dropbox_folder").notNull().default(""),
-  onedriveFolder: text("onedrive_folder").notNull().default(""),
 });
 
 // «Enviar foto al PC» pairing (PC shows a QR, the phone sends the
@@ -111,7 +99,7 @@ export const photoTransfers = sqliteTable("photo_transfers", {
 // nube del usuario: DATA_DIR debe tratarse como información privada.
 export const cloudTokens = sqliteTable("cloud_tokens", {
   provider: text("provider", {
-    enum: ["google_drive", "dropbox", "microsoft_onedrive"],
+    enum: ["google_drive", "dropbox"],
   }).primaryKey(),
   accessToken: text("access_token").notNull(),
   refreshToken: text("refresh_token"),

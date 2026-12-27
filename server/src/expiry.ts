@@ -18,12 +18,11 @@ export const uploadInFlight = (status: string, startedAt: Date | null) =>
   Date.now() - (startedAt?.getTime() ?? 0) < UPLOAD_STALE_MS;
 
 const inCloud = (row: TicketRow) =>
-  [row.driveStatus, row.dropboxStatus, row.onedriveStatus].includes("subido");
+  [row.driveStatus, row.dropboxStatus].includes("subido");
 
 const uploading = (row: TicketRow) =>
   uploadInFlight(row.driveStatus, row.driveStartedAt) ||
-  uploadInFlight(row.dropboxStatus, row.dropboxStartedAt) ||
-  uploadInFlight(row.onedriveStatus, row.onedriveStartedAt);
+  uploadInFlight(row.dropboxStatus, row.dropboxStartedAt);
 
 export const ticketExpiresAt = (row: TicketRow): Date | null =>
   inCloud(row) ? null : new Date(row.createdAt.getTime() + TICKET_TTL_MS);

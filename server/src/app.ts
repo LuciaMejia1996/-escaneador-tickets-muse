@@ -245,14 +245,6 @@ const SETUP: Record<
       "En los permisos, marca files.metadata.read y files.content.write y envíalos.",
     ],
   },
-  microsoft_onedrive: {
-    prefix: "MICROSOFT",
-    url: "https://entra.microsoft.com",
-    steps: [
-      "En «Registros de aplicaciones», registra una que admita cuentas personales de Microsoft, con una plataforma «Web».",
-      "En «Certificados y secretos», crea un secreto y copia su «Valor», no su identificador.",
-    ],
-  },
 };
 
 app.get("/oauth/:provider/start", (c) => {
