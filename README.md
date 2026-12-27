@@ -96,6 +96,8 @@ No sirven los alojamientos sin disco (GitHub Pages, Vercel, Netlify).
   tickets que ya estaban allí: en Drive, los de `TicketEscaneados` y sus
   subcarpetas; en Dropbox, los de la carpeta elegida que tengan nombre
   de ticket con su fecha. Los de Dropbox se abren allí, sin copia en la app.
+- Al desconectar una nube, sus tickets dejan de verse en la app hasta que se
+  vuelva a conectar. Los ficheros de la nube no se tocan.
 - Descarga de todos los tickets en un ZIP, sincronización de los locales con
   la nube y borrado con confirmación.
 - Interfaz en español, blanco y negro, responsive para móvil y PC, con

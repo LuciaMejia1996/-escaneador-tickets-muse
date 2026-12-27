@@ -1094,16 +1094,21 @@ function CloudSettingsPanel({
                     </div>
                   )}
                 {option.connected && (
-                  <button
-                    type="button"
-                    aria-disabled={disconnecting || undefined}
-                    className="mt-2 w-full rounded-full px-4 text-sm font-semibold text-[var(--dim)] underline"
-                    onClick={() => {
-                      if (!disconnecting) onDisconnect(option.id);
-                    }}
-                  >
-                    Desconectar {option.name}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      aria-disabled={disconnecting || undefined}
+                      className="mt-2 w-full rounded-full px-4 text-sm font-semibold text-[var(--dim)] underline"
+                      onClick={() => {
+                        if (!disconnecting) onDisconnect(option.id);
+                      }}
+                    >
+                      Desconectar {option.name}
+                    </button>
+                    <p className="mt-1 text-center text-sm text-[var(--dim)]">
+                      Sus tickets se quitan de la app, no de {option.name}.
+                    </p>
+                  </>
                 )}
               </section>
             );
@@ -2948,8 +2953,11 @@ export function App() {
     mutationFn: (provider: CloudProvider) =>
       api.disconnectCloud({ provider }),
     onMutate: () => setCloudSettingsError(""),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["cloud-settings"] }),
+    onSuccess: () => {
+      // Los tickets de esa nube dejan de verse hasta que vuelva a conectarla.
+      void queryClient.invalidateQueries({ queryKey: ["tickets"] });
+      return queryClient.invalidateQueries({ queryKey: ["cloud-settings"] });
+    },
     onError: () => {
       setCloudSettingsError("No se ha podido desconectar. Inténtalo otra vez.");
     },

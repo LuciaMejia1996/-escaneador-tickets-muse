@@ -32,6 +32,7 @@ import {
   PROVIDERS,
   disconnect,
   isConnected,
+  linkedProviders,
   readsAllDrive,
   safeFileUrl,
   uploadPdf,
@@ -116,6 +117,35 @@ function mapTicket(row: TicketRow) {
     dropboxError: row.dropboxError,
     dropboxUploadedAt: row.dropboxUploadedAt?.toISOString() ?? null,
   };
+}
+
+/**
+ * Los tickets que se ven: los que solo están en nubes que el usuario ha
+ * quitado se ocultan, sin borrarlos, y vuelven al conectarlas de nuevo.
+ */
+async function visibleTickets(): Promise<TicketRow[]> {
+  const linked = await linkedProviders();
+  const removed = PROVIDERS.filter((provider) => !linked.has(provider));
+  const rows = await db
+    .select()
+    .from(schema.tickets)
+    .orderBy(desc(schema.tickets.id));
+  return rows.flatMap((row) => {
+    const shown = { ...row };
+    for (const provider of removed) {
+      const prefix = COLUMN_PREFIX[provider];
+      if (row[`${prefix}Status`] !== "subido") continue;
+      shown[`${prefix}Status`] = "";
+      shown[`${prefix}Url`] = null;
+      shown[`${prefix}Folder`] = null;
+      shown[`${prefix}UploadedAt`] = null;
+    }
+    const inCloud = (ticket: TicketRow) =>
+      PROVIDERS.some(
+        (provider) => ticket[`${COLUMN_PREFIX[provider]}Status`] === "subido",
+      );
+    return inCloud(row) && !inCloud(shown) ? [] : [shown];
+  });
 }
 
 function normalizeNumero(value: string): string {
@@ -281,11 +311,7 @@ export const Actions = {
     response: z.object({ tickets: z.array(ticketShape) }),
     async handler() {
       await sweepExpiredTickets();
-      const rows = await db
-        .select()
-        .from(schema.tickets)
-        .orderBy(desc(schema.tickets.id));
-      return { tickets: rows.map(mapTicket) };
+      return { tickets: (await visibleTickets()).map(mapTicket) };
     },
   }),
 
@@ -327,7 +353,7 @@ export const Actions = {
       const filename = cleanFilename(args.filename);
 
       if (!args.force) {
-        const existing = await db.select().from(schema.tickets);
+        const existing = await visibleTickets();
         const numeroKey = normalizeNumero(args.numero);
         const duplicate = existing.find(
           (row) =>
@@ -577,7 +603,7 @@ export const Actions = {
 
   disconnectCloud: defineAction({
     description:
-      "Olvida la conexión con una nube; los tickets ya subidos no se tocan.",
+      "Olvida la conexión con una nube: sus tickets dejan de verse en la app hasta que se conecte otra vez; los ficheros de la nube no se tocan.",
     request: z.object({ provider: z.enum(PROVIDERS) }),
     response: z.object({ ok: z.boolean() }),
     async handler({ provider }) {
