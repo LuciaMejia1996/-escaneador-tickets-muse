@@ -9,7 +9,14 @@ const password = env("APP_PASSWORD");
 // Sin contraseña la app solo escucha en este mismo equipo: los tickets
 // llevan datos personales y nunca deben quedar abiertos a la red.
 const host = env("HOST") || (password ? "0.0.0.0" : "127.0.0.1");
-const publicUrl = env("PUBLIC_URL").replace(/\/+$/, "");
+// Railway y Render dicen su dirección HTTPS; PUBLIC_URL manda si se define
+// (por ejemplo, con un dominio propio).
+const railwayDomain = env("RAILWAY_PUBLIC_DOMAIN");
+const publicUrl = (
+  env("PUBLIC_URL") ||
+  (railwayDomain && `https://${railwayDomain}`) ||
+  env("RENDER_EXTERNAL_URL")
+).replace(/\/+$/, "");
 const dataDir = resolve(env("DATA_DIR") || "data");
 
 export const config = {

@@ -53,9 +53,20 @@ docker build -t escaneador-tickets .
 docker run -d -p 3000:3000 -v tickets:/data -e APP_PASSWORD=una-clave-larga escaneador-tickets
 ```
 
-Vale cualquier alojamiento que ejecute Node o Docker **con disco persistente**.
-No sirve un alojamiento solo de páginas estáticas (GitHub Pages) ni uno sin
-disco (Vercel, Netlify): los tickets se perderían.
+### En internet (Railway, Render u otro)
+
+Sirve cualquier alojamiento que ejecute el `Dockerfile` **con disco persistente**:
+
+1. Crea un servicio a partir de este repositorio.
+2. Añade un disco (volumen) montado en `/data`. En Railway y Render la app no
+   arranca sin él, para no perder los tickets en la siguiente actualización.
+3. Define `APP_PASSWORD` con una contraseña larga y única.
+4. Activa la dirección pública y vuelve a desplegar. En Railway y Render la app
+   detecta sola su dirección HTTPS; en otros sitios, o con dominio propio,
+   define `PUBLIC_URL`.
+
+Usa una sola copia del servicio (sin réplicas): la base de datos es un fichero.
+No sirven los alojamientos sin disco (GitHub Pages, Vercel, Netlify).
 
 ## Qué hace
 
