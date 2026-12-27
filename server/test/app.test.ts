@@ -228,6 +228,7 @@ test("Drive: crea las carpetas, sube y no repite", async () => {
   const sent = (upload.init.body as Buffer).toString();
   assert.match(sent, /"parents":\["carpeta2"\]/);
   assert.match(sent, /%PDF-1.4 prueba/);
+  assert.match(sent, new RegExp(`"appProperties":{"empresa":"Bar","tipo":"ticket","numero":"N-0000${serial}","fecha":"2026-01-02"}`));
   calls = [];
   const again = await post("uploadTicket", { id, provider: "google_drive" });
   assert.equal(again.body.alreadyExisted, true);
@@ -235,8 +236,8 @@ test("Drive: crea las carpetas, sube y no repite", async () => {
 });
 
 test("Dropbox: refresca el token una vez y escapa los acentos", async () => {
-  await connect("dropbox", { access_token: "viejo", refresh_token: "r", expires_in: 1 });
   await post("setCloudFolder", { provider: "dropbox", folder: "/Mis tickets//../2026/" });
+  await connect("dropbox", { access_token: "viejo", refresh_token: "r", expires_in: 1 });
   const id = await newTicket();
   fake = (url) => {
     if (url.endsWith("/oauth2/token")) return [200, { access_token: "nuevo", expires_in: 3600 }];
@@ -257,8 +258,117 @@ test("Dropbox: refresca el token una vez y escapa los acentos", async () => {
   );
 });
 
+test("lee los tickets que ya están en Drive y trae su PDF al abrirlo", async () => {
+  const { buildPdfFromJpeg } = await import("../../client/src/pdf");
+  const jpeg = new Uint8Array([0xff, 0xd8, 1, 2, 3, 0xff, 0xd9]);
+  const pdf = buildPdfFromJpeg(jpeg, 10, 20, "x");
+  const view = "https://drive.google.com/file/d/";
+  const dia = "grupo-dia-b26823088-factura-simplificada-1387504-00076141-07-11-2026-09-29.pdf";
+  const drive: Fake = (url) => {
+    const q = new URL(url).searchParams.get("q") ?? "";
+    if (q.startsWith("name = 'TicketEscaneados'")) return [200, { files: [{ id: "raiz", name: "TicketEscaneados" }] }];
+    if (q.includes("mimeType =")) return [200, { files: [{ id: "a26", name: "2026" }] }];
+    if (q.startsWith("'raiz'")) return [200, { files: [] }];
+    if (!url.includes("pageToken")) {
+      return [200, { nextPageToken: "p2", files: [
+        { id: "d1", name: dia, webViewLink: view + "d1", createdTime: "2026-12-27T02:00:00Z" },
+      ] }];
+    }
+    return [200, { files: [
+      { id: "d2", name: "renombrado.pdf", webViewLink: "https://malo.example", createdTime: "2026-12-26T02:00:00Z",
+        appProperties: { empresa: "Día", total: "7,18 €", fecha: "2026-12-26" } },
+      { id: "d3", name: "notas.txt", createdTime: "2026-12-26T02:00:00Z" },
+    ] }];
+  };
+  fake = drive;
+  const read = () => post("importCloudTickets", { provider: "google_drive" });
+  // Dos lecturas a la vez no duplican nada.
+  const [a, b] = await Promise.all([read(), read()]);
+  assert.equal(a.body.imported + b.body.imported, 2);
+  assert.deepEqual((await read()).body, { ok: true, imported: 0 });
+
+  const { tickets } = (await post("listTickets", {})).body;
+  const found = tickets.find((t: any) => t.filename === dia);
+  assert.deepEqual(
+    [found.empresa, found.nif, found.tipo, found.numero, found.fecha, found.hora],
+    ["Grupo Dia", "B26823088", "factura simplificada", "1387504-00076141", "2026-11-07", "09:29"],
+  );
+  assert.equal(found.driveUrl, view + "d1");
+  assert.equal(found.driveFolder, "TicketEscaneados/2026");
+  assert.equal(found.expiresAt, null);
+  const exact = tickets.find((t: any) => t.filename === "renombrado.pdf");
+  assert.deepEqual([exact.empresa, exact.total, exact.driveUrl], ["Día", "7,18 €", null]);
+
+  let downloads = 0;
+  const simulated = globalThis.fetch;
+  globalThis.fetch = (async (input: string) => {
+    assert.match(String(input), /\/d1\?alt=media$/);
+    downloads++;
+    return new Response(pdf);
+  }) as typeof fetch;
+  const open = async (url: string) =>
+    new Uint8Array(await (await realFetch(base + url, { headers: { cookie } })).arrayBuffer());
+  const [image, file] = await Promise.all([open(found.imageUrl), open(found.pdfUrl)]);
+  assert.deepEqual(image, jpeg);
+  assert.deepEqual(file, pdf);
+  await open(found.pdfUrl);
+  assert.equal(downloads, 1);
+  globalThis.fetch = simulated;
+});
+
+test("lee la carpeta de Dropbox sin tomar otros PDF por tickets", async () => {
+  const entry = (id: string, name: string) => ({ ".tag": "file", id, name, server_modified: "2026-12-27T02:00:00Z" });
+  fake = (url, init) => {
+    const body = JSON.parse(String(init.body));
+    if (url.endsWith("/list_folder")) {
+      assert.equal(body.path, "/Tickets");
+      return [200, { entries: [entry("id:a", "contrato.pdf"), { ".tag": "folder", id: "id:f", name: "x.pdf" }], cursor: "c", has_more: true }];
+    }
+    assert.equal(body.cursor, "c");
+    return [200, { entries: [entry("id:b", "game-b81209751-factura-0115007460-14-02-2025-04-35.pdf")], cursor: "c", has_more: false }];
+  };
+  await post("setCloudFolder", { provider: "dropbox", folder: "Tickets" });
+  const { tickets } = (await post("listTickets", {})).body;
+  assert.equal(tickets.some((t: any) => t.filename === "contrato.pdf"), false);
+  const game = tickets.find((t: any) => t.empresa === "Game");
+  assert.deepEqual([game.numero, game.fecha, game.dropboxStatus, game.pdfUrl], ["0115007460", "2025-02-14", "subido", ""]);
+  fake = () => [409, {}];
+  assert.deepEqual((await post("importCloudTickets", { provider: "dropbox" })).body, { ok: true, imported: 0 });
+  fake = () => [500, {}];
+  assert.equal((await post("importCloudTickets", { provider: "dropbox" })).body.ok, false);
+});
+
+test("datos a partir del nombre del fichero", async () => {
+  const { parseFilename } = await import("../src/cloud-import");
+  const parts = (name: string) => {
+    const p = parseFilename(name);
+    return [p.empresa, p.nif, p.tipo, p.numero, p.fecha, p.hora].join("|");
+  };
+  assert.equal(parts("bar-pepe-ticket-a-12-01-02-2026.pdf"), "Bar Pepe||ticket|A-12|2026-02-01|");
+  assert.equal(parts("bar-pepe-123.pdf"), "Bar Pepe|||123||");
+  assert.equal(parts("Bar-Ñoño-7.pdf"), "Bar Ñoño|||7||");
+  assert.equal(parts("ticket.pdf"), "||ticket|||");
+  assert.equal(parts("b26823088-45-31-12-2026-23-59.pdf"), "|B26823088||45|2026-12-31|23:59");
+});
+
 test("Dropbox: permiso retirado, avisa y se desconecta", async () => {
-  fake = () => [401, {}];
+  // Un fallo pasajero o una clave mal puesta no olvidan la conexión.
+  for (const answer of [[503, {}], [401, { error: "invalid_client" }]] as const) {
+    fake = (url) => (url.endsWith("/oauth2/token") ? [answer[0], answer[1]] : [401, {}]);
+    const retry = await post("uploadTicket", { id: await newTicket(), provider: "dropbox" });
+    assert.equal(retry.body.ok, false);
+    assert.equal((await post("getCloudSettings", {})).body.dropboxConnected, true);
+  }
+  // Si solo caducó el token, se renueva y la subida sigue.
+  fake = (url, init) => {
+    if (url.endsWith("/oauth2/token")) return [200, { access_token: "otro", expires_in: 3600 }];
+    if ((init.headers as Record<string, string>).Authorization !== "Bearer otro") return [401, {}];
+    return url.endsWith("/get_metadata") ? [409, {}] : [200, { id: "id:9" }];
+  };
+  const renewed = await post("uploadTicket", { id: await newTicket(), provider: "dropbox" });
+  assert.equal(renewed.body.ok, true);
+  fake = (url) =>
+    url.endsWith("/oauth2/token") ? [400, { error: "invalid_grant" }] : [401, {}];
   const { body } = await post("uploadTicket", { id: await newTicket(), provider: "dropbox" });
   assert.match(body.error, /Vuelve a conectarlo/);
   assert.equal((await post("getCloudSettings", {})).body.dropboxConnected, false);

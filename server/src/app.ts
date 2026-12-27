@@ -9,7 +9,8 @@ import { html } from "hono/html";
 import { secureHeaders } from "hono/secure-headers";
 import type { z } from "zod";
 import type { Action } from "./action";
-import { Actions } from "./actions";
+import { Actions, destinationFolder } from "./actions";
+import { importTickets, readTicketBlob } from "./cloud-import";
 import {
   SESSION_COOKIE,
   SESSION_SECONDS,
@@ -209,7 +210,7 @@ app.post("/api/:name", bodyLimit({ maxSize: 32 * 1024 * 1024 }), async (c) => {
 app.get("/blobs/*", async (c) => {
   const key = c.req.path.slice("/blobs/".length);
   if (!blobs.isKey(key)) return c.notFound();
-  const data = await blobs.read(key).catch(() => null);
+  const data = await readTicketBlob(key);
   if (!data) return c.notFound();
   return c.body(new Uint8Array(data), 200, {
     "Content-Type": blobs.contentType(key),
@@ -316,10 +317,26 @@ app.get("/oauth/:provider/callback", async (c) => {
       `${name} no ha aceptado la conexión. Revisa las claves y la URI de redirección.`,
     );
   }
+  // La conexión ya está hecha: si falla la lectura, se puede repetir luego.
+  const imported = await destinationFolder(provider)
+    .then((folder) => importTickets(provider, folder))
+    .catch((error) => {
+      console.error(`No se ha podido leer la carpeta de ${name}:`, error);
+      return 0;
+    });
   return c.html(
     page(
       `Conectar ${name}`,
       html`<h1>${name} conectado</h1>
+        ${
+          imported > 0
+            ? html`<p>
+                ${imported === 1
+                  ? "He añadido a la app 1 ticket que ya estaba en tu carpeta."
+                  : `He añadido a la app ${imported} tickets que ya estaban en tu carpeta.`}
+              </p>`
+            : ""
+        }
         <p>Ya puedes cerrar esta pestaña y volver al escaneador.</p>
         <a class="boton" href="/">Abrir la app aquí</a>`,
     ),

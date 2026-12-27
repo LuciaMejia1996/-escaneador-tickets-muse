@@ -92,6 +92,10 @@ No sirven los alojamientos sin disco (GitHub Pages, Vercel, Netlify).
 - Subida manual a la nube, solo cuando el usuario pulsa: Google Drive
   (carpeta `TicketEscaneados/<año actual>`, creada si no existe) o Dropbox
   (carpeta elegida por el usuario).
+- Al conectar una nube (o con «Leer tickets de la carpeta») aparecen en la app los
+  tickets que ya estaban allí: en Drive, los que subió esta app a cualquier año
+  de `TicketEscaneados`; en Dropbox, los de la carpeta elegida que tengan nombre
+  de ticket con su fecha. Los de Dropbox se abren allí, sin copia en la app.
 - Descarga de todos los tickets en un ZIP, sincronización de los locales con
   la nube y borrado con confirmación.
 - Interfaz en español, blanco y negro, responsive para móvil y PC, con
@@ -147,7 +151,7 @@ sola contraseña y una sola colección de tickets: no es una app multiusuario.
   PDF en `src/pdf.ts`.
 - `server/src/` — servidor Hono: `app.ts` (rutas y sesión), `actions.ts`
   (acciones), `reader.ts` y `ticket-text.ts` (lectura), `cloud.ts` (nubes),
-  `expiry.ts` (caducidad de los tickets locales),
+  `cloud-import.ts` (lectura de sus carpetas), `expiry.ts` (caducidad de los tickets locales),
   `db.ts` y `blobs.ts` (almacenamiento).
 - `drizzle/` — migraciones de la base de datos SQLite, aplicadas al arrancar.
 

@@ -27,12 +27,15 @@ import { z } from "zod";
 import { defineAction } from "./action";
 import { blobs } from "./blobs";
 import {
+  COLUMN_PREFIX,
   PROVIDERS,
   disconnect,
   isConnected,
+  safeFileUrl,
   uploadPdf,
   type Provider,
 } from "./cloud";
+import { canRestore, importTickets, readTicketBlob } from "./cloud-import";
 import { config } from "./config";
 import { db } from "./db";
 import { sweepExpiredTickets, ticketExpiresAt, uploadInFlight } from "./expiry";
@@ -82,6 +85,9 @@ const folderProviderShape = z.enum(["dropbox"]);
 type TicketRow = typeof schema.tickets.$inferSelect;
 
 function mapTicket(row: TicketRow) {
+  // Lo que falte aquí pero esté en Drive se trae al abrirlo.
+  const fileUrl = (key: string) =>
+    blobs.url(key) || (canRestore(row) ? `/blobs/${key}` : "");
   return {
     id: row.id,
     filename: row.filename,
@@ -93,8 +99,8 @@ function mapTicket(row: TicketRow) {
     total: row.total,
     nif: row.nif,
     qrContenido: row.qrContenido,
-    pdfUrl: blobs.url(row.pdfBlobKey),
-    imageUrl: blobs.url(row.imageBlobKey),
+    pdfUrl: fileUrl(row.pdfBlobKey),
+    imageUrl: fileUrl(row.imageBlobKey),
     createdAt: row.createdAt.toISOString(),
     expiresAt: ticketExpiresAt(row)?.toISOString() ?? null,
     driveStatus: row.driveStatus,
@@ -145,18 +151,7 @@ function cleanFilename(value: string): string {
   return withExt.slice(0, 180);
 }
 
-const COLUMN_PREFIX = {
-  google_drive: "drive",
-  dropbox: "dropbox",
-} as const satisfies Record<Provider, string>;
-
-// Only a real link on that cloud's own host is stored.
-const FILE_URL: Record<Provider, RegExp> = {
-  google_drive: /^https:\/\/(drive|docs)\.google\.com\//,
-  dropbox: /^https:\/\/(www\.)?dropbox\.com\//,
-};
-
-async function destinationFolder(provider: Provider): Promise<string> {
+export async function destinationFolder(provider: Provider): Promise<string> {
   if (provider === "google_drive") {
     return `TicketEscaneados/${currentYearMadrid()}`;
   }
@@ -440,13 +435,22 @@ export const Actions = {
         })
         .where(eq(schema.tickets.id, id));
 
-      const pdf = await blobs.read(row.pdfBlobKey).catch(() => null);
+      const pdf = await readTicketBlob(row.pdfBlobKey);
       const result = pdf
         ? await uploadPdf(
             provider,
             await destinationFolder(provider),
             row.filename,
             pdf,
+            {
+              empresa: row.empresa,
+              nif: row.nif,
+              tipo: row.tipo,
+              numero: row.numero,
+              fecha: row.fecha,
+              hora: row.hora,
+              total: row.total ?? "",
+            },
           )
         : {
             ok: false,
@@ -464,10 +468,7 @@ export const Actions = {
             ? {
                 [`${prefix}Status`]: "subido",
                 [`${prefix}FileId`]: result.fileId,
-                [`${prefix}Url`]:
-                  result.url && FILE_URL[provider].test(result.url)
-                    ? result.url
-                    : null,
+                [`${prefix}Url`]: safeFileUrl(provider, result.url),
                 [`${prefix}Folder`]: result.folder || null,
                 [`${prefix}Error`]: null,
                 [`${prefix}UploadedAt`]: new Date(),
@@ -551,7 +552,29 @@ export const Actions = {
         .insert(schema.cloudSettings)
         .values({ id: 1, ...set })
         .onConflictDoUpdate({ target: schema.cloudSettings.id, set });
+      // Los tickets que ya estén en esa carpeta aparecen en la app.
+      if (await isConnected(args.provider)) {
+        await importTickets(args.provider, folder).catch((error) =>
+          console.error("No se ha podido leer la carpeta:", error),
+        );
+      }
       return { ok: true, provider: args.provider, folder };
+    },
+  }),
+
+  importCloudTickets: defineAction({
+    description:
+      "Lee la carpeta de tickets de una nube conectada y añade a la app los que falten; no cambia nada en la nube.",
+    request: z.object({ provider: cloudProviderShape }),
+    response: z.object({ ok: z.boolean(), imported: z.number() }),
+    async handler({ provider }) {
+      try {
+        const folder = await destinationFolder(provider);
+        return { ok: true, imported: await importTickets(provider, folder) };
+      } catch (error) {
+        console.error("No se ha podido leer la carpeta:", error);
+        return { ok: false, imported: 0 };
+      }
     },
   }),
 
