@@ -1,0 +1,2 @@
+# Dentro de Linux el script no funciona con finales de línea de Windows.
+*.sh text eol=lf

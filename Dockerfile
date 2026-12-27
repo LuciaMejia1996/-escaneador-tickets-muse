@@ -12,8 +12,9 @@ COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/drizzle ./drizzle
-RUN mkdir /data && chown node:node /data
-USER node
-VOLUME /data
+COPY docker-entrypoint.sh /usr/local/bin/
 EXPOSE 3000
+# Los datos van en /data: monta ahí un volumen. No se declara con VOLUME
+# porque Railway rechaza esa instrucción. El script arranca la app como «node».
+ENTRYPOINT ["sh", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "dist/server/index.js"]
